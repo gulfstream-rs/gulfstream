@@ -6,55 +6,104 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::{
+    application::{accounts::normalized_email, delivery},
     auth::AuthService,
     config::Config,
+    domain::account::AccountRole,
     http,
     infrastructure::{
         database, geolocation::Geolocation, protection::Protection, storage::Storage,
     },
     state::AppState,
+    util::time::now_text,
     workers,
 };
 
 /// Runs Gulfstream until the process receives a shutdown signal.
 ///
 /// The function initializes tracing, storage, the database, HTTP routes, and
-/// background workers from the supplied validated configuration.
+/// background workers from the supplied validated configuration. On shutdown,
+/// open requests get `server.shutdown_grace_seconds` to finish, interrupted
+/// media jobs return to the queue and pending statistics are written.
 pub async fn run(config: Config) -> anyhow::Result<()> {
     initialize_tracing(&config)?;
     let bind = config.server.bind;
-    let shutdown_grace = Duration::from_secs(config.server.shutdown_grace_seconds);
+    let grace = Duration::from_secs(config.server.shutdown_grace_seconds);
     let state = build_state(config).await?;
+    let removed = state.storage.remove_stale_temporary_files().await?;
+    if removed > 0 {
+        tracing::info!(removed, "removed temporary files of an earlier run");
+    }
     let app = http::router::build(state.clone())?;
-    let worker_handles = workers::spawn(state.clone());
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("bind HTTP listener to {bind}"))?;
+    let workers = workers::spawn(state.clone());
 
     tracing::info!(%bind, "gulfstream started");
-    let cancellation = state.cancellation.clone();
+    let signal = state.cancellation.clone();
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        tracing::info!("shutting down");
+        signal.cancel();
+    });
     // Peer addresses feed per-client rate limits and geolocation.
     let service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
-    let server = axum::serve(listener, service).with_graceful_shutdown(async move {
-        shutdown_signal().await;
-        cancellation.cancel();
-    });
-    let result = server.await.context("serve HTTP application");
+    let server = axum::serve(listener, service)
+        .with_graceful_shutdown(state.cancellation.clone().cancelled_owned())
+        .into_future();
+    let deadline = async {
+        state.cancellation.cancelled().await;
+        tokio::time::sleep(grace).await;
+    };
+    let result = tokio::select! {
+        result = server => result.context("serve HTTP application"),
+        () = deadline => {
+            tracing::warn!("closing connections that outlived the shutdown grace period");
+            Ok(())
+        }
+    };
 
     state.cancellation.cancel();
-    for worker in worker_handles {
-        match tokio::time::timeout(shutdown_grace, worker).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::error!(%error, "media worker task failed"),
-            Err(_) => {
-                tracing::warn!("media worker did not stop within the configured grace period")
-            }
-        }
+    if tokio::time::timeout(grace, workers.wait()).await.is_err() {
+        tracing::warn!("workers did not stop within the configured grace period");
     }
+    if let Err(error) = delivery::flush(&state).await {
+        tracing::error!(?error, "failed to persist served byte counts");
+    }
+    state.pool.close().await;
     result
 }
 
-async fn build_state(config: Config) -> anyhow::Result<AppState> {
+/// Grants or removes the administrator role of an existing account.
+///
+/// # Errors
+///
+/// Returns an error when the database is unavailable or no account uses the
+/// email address.
+pub async fn set_administrator(config: &Config, email: &str, enabled: bool) -> anyhow::Result<()> {
+    let email = normalized_email(email, config.registration.maximum_email_bytes)?;
+    let role = if enabled {
+        AccountRole::Admin
+    } else {
+        AccountRole::Member
+    };
+    let pool = database::connect(&config.database).await?;
+    let updated = sqlx::query("UPDATE accounts SET role = ?, updated_at = ? WHERE email = ?")
+        .bind(role.as_str())
+        .bind(now_text())
+        .bind(&email)
+        .execute(&pool)
+        .await?;
+    pool.close().await;
+    anyhow::ensure!(
+        updated.rows_affected() == 1,
+        "no account uses the email address {email}; register it first"
+    );
+    Ok(())
+}
+
+pub(crate) async fn build_state(config: Config) -> anyhow::Result<AppState> {
     let pool = database::connect(&config.database).await?;
     let storage = Storage::initialize(config.storage.clone()).await?;
     let player_template = tokio::fs::read_to_string(&config.player.template_path)
@@ -65,12 +114,16 @@ async fn build_state(config: Config) -> anyhow::Result<AppState> {
                 config.player.template_path.display()
             )
         })?;
-    validate_player_template(&player_template)?;
+    require_markers(
+        "player template",
+        &player_template,
+        http::playback::PLAYER_MARKERS,
+    )?;
     let web_template = if config.web.enabled {
         let template = tokio::fs::read_to_string(&config.web.template_path)
             .await
             .with_context(|| format!("read web template {}", config.web.template_path.display()))?;
-        validate_web_template(&template)?;
+        require_markers("web template", &template, http::web::SHELL_MARKERS)?;
         template
     } else {
         String::new()
@@ -93,6 +146,7 @@ async fn build_state(config: Config) -> anyhow::Result<AppState> {
         web_template: Arc::new(web_template),
         protection,
         geolocation: Arc::new(geolocation),
+        delivery: Arc::default(),
     })
 }
 
@@ -116,6 +170,7 @@ async fn shutdown_signal() {
     let control_c = async {
         if let Err(error) = tokio::signal::ctrl_c().await {
             tracing::error!(%error, "failed to install Ctrl+C signal handler");
+            std::future::pending::<()>().await;
         }
     };
     #[cfg(unix)]
@@ -124,7 +179,10 @@ async fn shutdown_signal() {
             Ok(mut signal) => {
                 signal.recv().await;
             }
-            Err(error) => tracing::error!(%error, "failed to install termination signal handler"),
+            Err(error) => {
+                tracing::error!(%error, "failed to install termination signal handler");
+                std::future::pending::<()>().await;
+            }
         }
     };
     #[cfg(not(unix))]
@@ -135,44 +193,11 @@ async fn shutdown_signal() {
     }
 }
 
-fn validate_player_template(template: &str) -> anyhow::Result<()> {
-    const PLACEHOLDERS: [&str; 12] = [
-        "{{TITLE}}",
-        "{{DESCRIPTION}}",
-        "{{HLS_SCRIPT}}",
-        "{{STREAM_URL_JSON}}",
-        "{{EVENT_URL_JSON}}",
-        "{{SOURCE_MODE_JSON}}",
-        "{{HEARTBEAT_MILLISECONDS}}",
-        "{{FALLBACK_URL_JSON}}",
-        "{{SITE_NAME}}",
-        "{{PLAYER_OPTIONS_JSON}}",
-        "{{HEAD_LINKS}}",
-        "<video",
-    ];
-    for placeholder in PLACEHOLDERS {
+fn require_markers(name: &str, template: &str, markers: &[&str]) -> anyhow::Result<()> {
+    for marker in markers {
         anyhow::ensure!(
-            template.contains(placeholder),
-            "player template is missing required marker {placeholder}"
-        );
-    }
-    Ok(())
-}
-
-fn validate_web_template(template: &str) -> anyhow::Result<()> {
-    const PLACEHOLDERS: [&str; 7] = [
-        "{{PAGE_TITLE}}",
-        "{{PAGE_ID_JSON}}",
-        "{{SITE_NAME}}",
-        "{{TAGLINE}}",
-        "{{ASSET_BASE}}",
-        "{{RUNTIME_CONFIG_JSON}}",
-        "id=\"app\"",
-    ];
-    for placeholder in PLACEHOLDERS {
-        anyhow::ensure!(
-            template.contains(placeholder),
-            "web template is missing required marker {placeholder}"
+            template.contains(marker),
+            "{name} is missing required marker {marker}"
         );
     }
     Ok(())

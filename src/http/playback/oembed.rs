@@ -2,15 +2,22 @@
 //! Notion can turn a pasted watch link into an embedded player.
 
 use axum::{
-    Json,
-    extract::{Query, State},
+    extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 
 use super::ensure_ready;
-use crate::{application::media, error::AppError, http::template::html_escape, state::AppState};
+use crate::{
+    application::media,
+    error::AppError,
+    http::{
+        extract::{ApiJson, ApiQuery},
+        template::html_escape,
+    },
+    state::AppState,
+};
 
 #[derive(Debug, Deserialize)]
 pub struct OembedQuery {
@@ -35,7 +42,7 @@ pub struct OembedResponse {
 
 pub async fn oembed(
     State(state): State<AppState>,
-    Query(query): Query<OembedQuery>,
+    ApiQuery(query): ApiQuery<OembedQuery>,
 ) -> Result<Response, AppError> {
     if !state.config.embed.enabled {
         return Err(AppError::NotFound("embedding is disabled".to_owned()));
@@ -52,18 +59,13 @@ pub async fn oembed(
         .ok_or_else(|| AppError::NotFound("URL is not a media link of this site".to_owned()))?;
     let record = media::get_record(&state, &media_id).await?;
     // Do not reveal private media; the spec maps this to 401 or 404.
-    if record.visibility == "private" {
+    if record.is_private() {
         return Err(AppError::NotFound("media not found".to_owned()));
     }
     ensure_ready(&record)?;
-    let dimensions: Option<(Option<i64>, Option<i64>)> =
-        sqlx::query_as("SELECT width, height FROM media_files WHERE id = ?")
-            .bind(&record.id)
-            .fetch_optional(&state.pool)
-            .await?;
     let (width, height) = fit(
         &state,
-        dimensions.and_then(|(width, height)| Some((width?, height?))),
+        record.width.zip(record.height),
         query.maxwidth,
         query.maxheight,
     );
@@ -76,7 +78,7 @@ pub async fn oembed(
          allowfullscreen referrerpolicy=\"strict-origin-when-cross-origin\"></iframe>",
         html_escape(&src)
     );
-    Ok(Json(OembedResponse {
+    Ok(ApiJson(OembedResponse {
         version: "1.0",
         kind: "video",
         title: record.title,

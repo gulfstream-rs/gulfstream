@@ -1,5 +1,6 @@
 use std::{net::SocketAddr, path::PathBuf};
 
+use ipnet::IpNet;
 use serde::Deserialize;
 
 use super::Visibility;
@@ -30,6 +31,8 @@ pub struct Config {
     pub embed: EmbedConfig,
     /// Country attribution for playback analytics.
     pub geolocation: GeolocationConfig,
+    /// Ad serving, revenue share and payouts.
+    pub monetization: MonetizationConfig,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -37,8 +40,14 @@ pub struct Config {
 pub struct ServerConfig {
     pub bind: SocketAddr,
     pub public_base_url: String,
+    /// Body limit of the direct-upload route.
     pub max_request_body_bytes: usize,
+    /// Body limit of every other route.
+    pub max_json_body_bytes: usize,
+    /// Requests beyond this number are shed with `503` instead of queueing.
     pub max_in_flight_requests: usize,
+    /// Deadline of a request, except uploads and stream bodies.
+    pub request_timeout_seconds: u64,
     pub shutdown_grace_seconds: u64,
     pub cors_allowed_origins: Vec<String>,
     pub cors_allow_credentials: bool,
@@ -225,11 +234,12 @@ pub struct BrowserAuthConfig {
 pub struct SecurityConfig {
     pub api_key_prefix: String,
     pub api_key_pepper: String,
-    pub api_key_argon2_memory_kib: u32,
-    pub api_key_argon2_iterations: u32,
-    pub api_key_argon2_parallelism: u32,
     pub playback_signing_key: String,
+    /// Lifetime of a shareable private playback link.
     pub playback_token_ttl_seconds: i64,
+    /// Lifetime of the viewer authorization created by opening such a link;
+    /// it must outlast the longest private video.
+    pub playback_session_ttl_seconds: i64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -292,6 +302,13 @@ pub struct TranscodingConfig {
     pub ffmpeg_threads: u32,
     pub retain_original: bool,
     pub allow_upscale: bool,
+    /// Generate a still image used by the library, the player and link
+    /// previews.
+    pub poster_enabled: bool,
+    pub poster_filename: String,
+    pub poster_maximum_height: u32,
+    /// Position of the still as a fraction of the duration.
+    pub poster_position_fraction: f64,
     pub extra_input_arguments: Vec<String>,
     pub extra_output_arguments: Vec<String>,
     pub profiles: Vec<TranscodingProfile>,
@@ -349,6 +366,14 @@ pub struct AnalyticsConfig {
     /// `qualified_view_minimum_fraction` of their duration instead.
     pub qualified_view_seconds: u64,
     pub qualified_view_minimum_fraction: f64,
+    /// Watched fraction a session needs before `ended` counts as completed.
+    pub completed_view_minimum_fraction: f64,
+    /// How often served byte counts are written to the database.
+    pub flush_interval_seconds: u64,
+    /// Count sessions of signed-in owners watching their own media.
+    pub count_owner_views: bool,
+    /// Case-insensitive user-agent fragments excluded from analytics and ads.
+    pub excluded_user_agents: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -375,6 +400,8 @@ impl CookieSameSite {
 pub struct PlayerConfig {
     pub template_path: PathBuf,
     pub hls_javascript_url: Option<String>,
+    /// Subresource Integrity value of `hls_javascript_url`.
+    pub hls_javascript_integrity: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -389,11 +416,17 @@ pub struct ObservabilityConfig {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProtectionConfig {
-    /// Header carrying the client address when Gulfstream runs behind a
-    /// trusted reverse proxy or CDN (for example `x-forwarded-for` or
-    /// `cf-connecting-ip`). Leave unset when clients connect directly:
-    /// otherwise clients can spoof their address.
+    /// Networks of the reverse proxies or CDN in front of Gulfstream.
+    /// Forwarding headers are ignored unless the peer is one of them.
+    pub trusted_proxies: Vec<IpNet>,
+    /// Header in which a trusted proxy passes the client address (for example
+    /// `x-forwarded-for` or `cf-connecting-ip`).
     pub client_ip_header: Option<String>,
+    /// Sustained API requests per second and client, and the burst above it.
+    pub api_requests_per_second: u32,
+    pub api_request_burst: u32,
+    /// Login and registration attempts per minute and client.
+    pub auth_attempts_per_minute: u32,
     /// Sustained stream requests (playlists, segments, source ranges) per
     /// second and client, and the burst allowed above that rate.
     pub stream_requests_per_second: u32,
@@ -426,7 +459,11 @@ pub struct ProtectionConfig {
 impl Default for ProtectionConfig {
     fn default() -> Self {
         Self {
+            trusted_proxies: Vec::new(),
             client_ip_header: None,
+            api_requests_per_second: 20,
+            api_request_burst: 200,
+            auth_attempts_per_minute: 10,
             stream_requests_per_second: 30,
             stream_request_burst: 300,
             sessions_per_minute: 60,
@@ -455,13 +492,53 @@ pub struct EmbedConfig {
     pub default_height: u32,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GeolocationConfig {
     /// MaxMind DB (`.mmdb`) country database: DB-IP IP-to-Country Lite,
     /// MaxMind GeoLite2 Country or IPinfo Lite.
     pub database_path: Option<PathBuf>,
-    /// Trusted CDN header with an ISO 3166-1 alpha-2 country code (for
-    /// example `cf-ipcountry`). Takes precedence over the database.
+    /// Header in which a trusted proxy passes an ISO 3166-1 alpha-2 country
+    /// code (for example `cf-ipcountry`). Takes precedence over the database.
     pub country_header: Option<String>,
+    /// How often the database file is checked for a newer version.
+    pub reload_interval_seconds: u64,
+}
+
+/// Ad serving and revenue share. Amounts are millionths of `currency`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MonetizationConfig {
+    pub enabled: bool,
+    /// ISO 4217 code used for every amount.
+    pub currency: String,
+    /// Publisher share in basis points unless an account overrides it.
+    pub default_revenue_share_bps: u32,
+    /// Approve applications without a manual review.
+    pub auto_approve: bool,
+    /// Also run ads on media of accounts outside the program; the operator
+    /// keeps the whole revenue.
+    pub serve_on_unenrolled_accounts: bool,
+    /// Program terms that applicants accept.
+    pub terms_url: Option<String>,
+    /// Days during which earnings stay pending for invalid-traffic review.
+    pub hold_days: i64,
+    pub minimum_payout_micros: i64,
+    pub payout_methods: Vec<String>,
+    /// Media shorter than this never shows ads.
+    pub minimum_media_seconds: u64,
+    /// Watch time between mid-roll breaks; `0` disables mid-rolls.
+    pub mid_roll_interval_seconds: u64,
+    /// Seconds an ad must stay on screen before it is billed.
+    pub viewable_seconds: u64,
+    /// Events of an older ad decision are ignored.
+    pub impression_ttl_seconds: u64,
+    /// How long the player waits for an ad before it continues.
+    pub ad_load_timeout_seconds: u64,
+    /// Billing caps per UTC day against invalid traffic.
+    pub maximum_billable_impressions_per_viewer: i64,
+    pub maximum_billable_impressions_per_network: i64,
+    /// Retention of individual impressions; daily totals are permanent.
+    /// `0` keeps them.
+    pub impression_retention_days: u64,
 }

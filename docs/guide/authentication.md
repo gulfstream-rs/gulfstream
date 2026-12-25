@@ -1,31 +1,42 @@
-# Accounts and authentication
+# Accounts and access
 
-## Registration
+## Who can register
 
-`registration.mode` controls account creation:
+`registration.mode` decides:
 
-- `open`: anyone can register.
-- `admin_token`: the request must include the configured registration header and secret.
-- `disabled`: registration returns a permission error.
+| Mode | Effect |
+| --- | --- |
+| `admin_token` | only people who know the registration token (the example configuration) |
+| `open` | everyone |
+| `disabled` | nobody; existing accounts keep working |
 
-Passwords are hashed with configurable Argon2id parameters and a server-side pepper. Email addresses are normalized and unique.
+## Administrators
 
-## Browser sessions
+The first administrator is appointed on the machine that runs the server:
 
-`POST /api/auth/login` verifies the password, creates a hashed server-side session, sets the configured HttpOnly cookie, and returns a CSRF token. Sessions have both absolute and idle expiration, a configurable per-account cap, and periodic cleanup.
+```bash
+gulfstream admin grant you@example.com
+gulfstream admin revoke you@example.com
+```
 
-For cookie-authenticated `POST`, `PATCH`, and `DELETE` requests, include the configured CSRF header. `GET /api/auth/session` rotates that token.
+After that, administrators manage accounts in the web interface: role, suspension, storage limit, participation in ads and revenue share. An administrator cannot change their own role or status, so the last one cannot be locked out by accident.
+
+Suspending an account signs it out everywhere, blocks its API keys and stops playback of its videos.
 
 ## API keys
 
-API integrations use revocable bearer keys:
+Programs send a key with every request:
 
 ```http
 Authorization: Bearer gfs_…
 ```
 
-Only a verifier is stored. The plaintext key appears once in the create response. API-key requests do not require a CSRF header.
+A key has the full rights of its account. It is shown once, stored only as a keyed hash, and can be revoked at any time. Never put it into a web page or an app: let your own backend call the API.
 
-## Private playback
+## Browser sessions
 
-Owners create a short-lived playback token. The watch endpoint redeems it into media-scoped cookies and redirects to remove the secret from the address bar. Stream routes verify those cookies before serving private playlists or assets.
+`POST /api/v1/auth/login` sets an HttpOnly cookie and returns `csrf_token`. Every request that changes something must repeat this token in the header named by `browser_auth.csrf_header_name`. The token stays the same for the whole session and is available again from `GET /api/v1/auth/session`.
+
+Sessions end after `session_ttl_seconds`, or after `session_idle_timeout_seconds` without use. Changing the password ends all other sessions.
+
+Passwords are hashed with Argon2id and a secret pepper. Sign-in and registration attempts are limited per address by `protection.auth_attempts_per_minute`.

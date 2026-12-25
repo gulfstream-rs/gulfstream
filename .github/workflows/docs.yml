@@ -45,10 +45,8 @@ jobs:
       - name: Build VitePress documentation
         working-directory: docs
         run: npm run docs:build
-      - name: Install Rust 1.97.1
-        run: |
-          rustup toolchain install 1.97.1 --profile minimal
-          rustup default 1.97.1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
       - name: Generate Rust API documentation
         run: cargo doc --no-deps --all-features
       - name: Add Rustdoc to the site

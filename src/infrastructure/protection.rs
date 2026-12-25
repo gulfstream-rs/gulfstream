@@ -1,4 +1,4 @@
-//! Playback abuse protection: per-client request and session rate limits,
+//! Abuse protection: per-client request and session rate limits,
 //! per-client concurrent stream limits, and byte pacing of stream bodies.
 //!
 //! All limiters are in-memory token buckets keyed by client address (IPv6
@@ -41,6 +41,12 @@ impl ClientKey {
                 Self(IpAddr::V6(Ipv6Addr::from(network)))
             }
         }
+    }
+}
+
+impl std::fmt::Display for ClientKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(formatter)
     }
 }
 
@@ -111,6 +117,8 @@ pub enum AssetClass {
 #[derive(Debug)]
 pub struct Protection {
     config: ProtectionConfig,
+    api: Mutex<HashMap<ClientKey, Bucket>>,
+    authentication: Mutex<HashMap<ClientKey, Bucket>>,
     requests: Mutex<HashMap<ClientKey, Bucket>>,
     sessions: Mutex<HashMap<ClientKey, Bucket>>,
     active_streams: Mutex<HashMap<ClientKey, u32>>,
@@ -122,6 +130,8 @@ impl Protection {
     pub fn new(config: ProtectionConfig) -> Arc<Self> {
         Arc::new(Self {
             config,
+            api: Mutex::new(HashMap::new()),
+            authentication: Mutex::new(HashMap::new()),
             requests: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             active_streams: Mutex::new(HashMap::new()),
@@ -129,15 +139,47 @@ impl Protection {
         })
     }
 
+    /// Admits a JSON API request.
+    pub fn admit_api(&self, client: Option<ClientKey>) -> Result<(), AppError> {
+        let rate = self.config.api_requests_per_second;
+        let Some(client) = client.filter(|_| rate > 0) else {
+            return Ok(());
+        };
+        take(
+            &self.api,
+            client,
+            f64::from(rate),
+            f64::from(self.config.api_request_burst),
+            self.config.maximum_tracked_clients,
+        )
+    }
+
+    /// Admits a login or registration attempt.
+    pub fn admit_authentication(&self, client: Option<ClientKey>) -> Result<(), AppError> {
+        self.admit_per_minute(
+            &self.authentication,
+            client,
+            self.config.auth_attempts_per_minute,
+        )
+    }
+
     /// Admits a request that starts a playback session (watch or embed page).
     pub fn admit_session(&self, client: Option<ClientKey>) -> Result<(), AppError> {
-        let per_minute = self.config.sessions_per_minute;
+        self.admit_per_minute(&self.sessions, client, self.config.sessions_per_minute)
+    }
+
+    fn admit_per_minute(
+        &self,
+        buckets: &Mutex<HashMap<ClientKey, Bucket>>,
+        client: Option<ClientKey>,
+        per_minute: u32,
+    ) -> Result<(), AppError> {
         let Some(client) = client.filter(|_| per_minute > 0) else {
             return Ok(());
         };
         let capacity = f64::from(per_minute);
         take(
-            &self.sessions,
+            buckets,
             client,
             capacity / 60.0,
             capacity,

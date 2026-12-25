@@ -37,6 +37,12 @@ npm ci
 npm run docs:build
 ```
 
+Test a running server from outside, for example a container built from your branch:
+
+```bash
+node scripts/smoke-test.mjs http://localhost:8080 video.mp4
+```
+
 Release maintainers should also follow the [release guide](docs/guide/releasing.md).
 
 ## Pull requests

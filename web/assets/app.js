@@ -1,34 +1,33 @@
+import { cachedSession, goToLogin, session } from './core/api.js';
 import { page } from './core/config.js';
-import { initializeShell } from './core/shell.js';
-import { showFatal } from './components/feedback.js';
-import { renderAccount } from './pages/account.js';
-import { renderAnalytics } from './pages/analytics.js';
-import { renderDashboard } from './pages/dashboard.js';
-import { renderJobs } from './pages/jobs.js';
-import { renderLogin } from './pages/login.js';
-import { renderMediaDetail } from './pages/media-detail.js';
-import { renderMediaList } from './pages/media-list.js';
-import { renderRegister } from './pages/register.js';
-import { renderUpload } from './pages/upload.js';
+import { renderPage } from './core/dom.js';
+import { startShell } from './core/shell.js';
+import { errorState } from './components/feedback.js';
 
-const pages = new Map([
-  ['register', renderRegister],
-  ['login', renderLogin],
-  ['dashboard', renderDashboard],
-  ['upload', renderUpload],
-  ['media', renderMediaList],
-  ['media_detail', renderMediaDetail],
-  ['jobs', renderJobs],
-  ['analytics', renderAnalytics],
-  ['account', renderAccount],
-]);
+const PAGES = {
+  dashboard: () => import('./pages/dashboard.js'),
+  login: () => import('./pages/login.js'),
+  register: () => import('./pages/register.js'),
+  upload: () => import('./pages/upload.js'),
+  media: () => import('./pages/media-list.js'),
+  media_detail: () => import('./pages/media-detail.js'),
+  jobs: () => import('./pages/jobs.js'),
+  analytics: () => import('./pages/analytics.js'),
+  monetization: () => import('./pages/monetization.js'),
+  account: () => import('./pages/account.js'),
+  admin: () => import('./pages/admin-overview.js'),
+  admin_accounts: () => import('./pages/admin-accounts.js'),
+  admin_campaigns: () => import('./pages/admin-campaigns.js'),
+  admin_payouts: () => import('./pages/admin-payouts.js'),
+};
 
-initializeShell();
-
+startShell();
 try {
-  const render = pages.get(page);
-  if (!render) throw new Error(`Unknown page: ${page}`);
-  await render();
+  const signedOutPage = page === 'login' || page === 'register';
+  if (!signedOutPage && !cachedSession() && !(await session())) await goToLogin();
+  const { default: show } = await PAGES[page]();
+  await show();
 } catch (error) {
-  showFatal(error);
+  renderPage(errorState(error));
+  document.querySelector('[data-reload]').addEventListener('click', () => window.location.reload());
 }

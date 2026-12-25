@@ -1,4 +1,3 @@
-use chrono::{Duration, Utc};
 use serde::Serialize;
 use sqlx::Row;
 
@@ -10,6 +9,7 @@ use crate::{
     },
     error::AppError,
     state::AppState,
+    util::time::{shift_days, today},
 };
 
 #[derive(Debug, Serialize)]
@@ -34,7 +34,7 @@ pub async fn load(
     state: &AppState,
     authenticated: &AuthenticatedAccount,
 ) -> Result<Dashboard, AppError> {
-    let account = accounts::get_account(state, authenticated).await?;
+    let account = accounts::get_account(state, &authenticated.account_id).await?;
     let media_rows = sqlx::query(
         "SELECT status, COUNT(*) AS count FROM media_files \
          WHERE account_id = ? AND deleted_at IS NULL GROUP BY status ORDER BY status",
@@ -68,10 +68,10 @@ pub async fn load(
         .collect::<Vec<_>>();
     let jobs_total = jobs_by_status.iter().map(|item| item.count).sum();
 
-    let to = Utc::now().date_naive();
-    let from = to - Duration::days(state.config.web.dashboard_reporting_days - 1);
-    let range = analytics::reporting_range(state, Some(from), Some(to), None)?;
-    let totals = analytics::totals(state, &authenticated.account_id, &range).await?;
+    let to = today();
+    let from = shift_days(to, 1 - state.config.web.dashboard_reporting_days);
+    let range = analytics::reporting_range(state, from, Some(to), None)?;
+    let totals = analytics::totals(state, Some(&authenticated.account_id), &range).await?;
     Ok(Dashboard {
         account,
         media_total,

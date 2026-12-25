@@ -1,17 +1,15 @@
-# OpenAPI
+# OpenAPI document
 
-Gulfstream ships an OpenAPI 3.1 template at the repository root. At runtime the server resolves its configured base URL, route prefixes, registration header, CSRF header, documentation URL, repository URL, and package version before serving the document.
-
-Default location:
-
-```text
-http://localhost:8080/openapi.yaml
-```
-
-Download it:
+Every server describes its own API at `/openapi.yaml` as OpenAPI 3.1, with its actual address, route prefixes and header names.
 
 ```bash
-curl -o gulfstream-openapi.yaml http://localhost:8080/openapi.yaml
+curl -o gulfstream.yaml http://localhost:8080/openapi.yaml
 ```
 
-Use this runtime document when generating clients because route prefixes are configurable. The source template is also available in the [repository](https://github.com/gulfstream-rs/gulfstream/blob/main/openapi.yaml).
+Use it to generate a client:
+
+```bash
+npx openapi-typescript gulfstream.yaml -o gulfstream.d.ts
+```
+
+or to try requests in tools such as Bruno, Insomnia and Postman. A test keeps the document and the routes of the server in agreement.

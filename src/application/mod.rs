@@ -1,8 +1,13 @@
 pub mod accounts;
+pub mod admin;
+pub mod ads;
 pub mod analytics;
+pub mod campaigns;
 pub mod dashboard;
+pub mod delivery;
 pub mod jobs;
 pub mod media;
+pub mod monetization;
 pub mod page;
 pub mod sessions;
 pub mod uploads;

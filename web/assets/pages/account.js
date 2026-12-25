@@ -1,148 +1,102 @@
-import { currentSession, jsonRequest, logout, request } from '../core/api.js';
-import { config } from '../core/config.js';
-import { copyText, query, replaceContent, setPage } from '../core/dom.js';
+import { logout, request } from '../core/api.js';
+import { config, endpoint } from '../core/config.js';
+import { copyText, onAction, query, render, renderPage } from '../core/dom.js';
+import { formatBytes, formatDate, formatPercent, formatRelative } from '../core/format.js';
 import { html } from '../core/html.js';
-import { formatBytes, formatDate, percent } from '../core/format.js';
-import { badge, cell, emptyState, progressBar, table } from '../components/data.js';
-import { confirmAction, setBusy, setStatus, toast } from '../components/feedback.js';
-import { field } from '../components/forms.js';
+import { confirmAction, formDialog, sheet, submitForm } from '../components/dialog.js';
+import { attempt, notice, toast } from '../components/feedback.js';
 import { icon } from '../components/icon.js';
-import { pageHeader, sectionHeading } from '../components/layout.js';
+import { copyField, field, pageHeader, section, stats, table } from '../components/ui.js';
 
-function keyRow(key) {
-  return html`<tr>
-    ${cell('Name', html`<span class="cell-primary">${key.name}</span>`, { primary: true })}
-    ${cell('Status', key.revoked_at ? badge('revoked') : badge('active'))}
-    ${cell('Created', formatDate(key.created_at), { className: 'cell-nowrap' })}
-    ${cell('Last used', key.last_used_at ? formatDate(key.last_used_at) : 'Never', { className: 'cell-nowrap' })}
-    ${cell('', key.revoked_at
-      ? html`<span class="field-hint">Revoked ${formatDate(key.revoked_at)}</span>`
-      : html`<button class="button button-danger-ghost button-sm" type="button" data-revoke="${key.id}" data-name="${key.name}">Revoke</button>`)}
-  </tr>`;
+const THEME_KEY = 'gulfstream:theme';
+const THEMES = [['system', 'Same as device'], ['light', 'Light'], ['dark', 'Dark']];
+const { api, limits } = config;
+
+const currentTheme = () => document.documentElement.dataset.theme ?? 'system';
+
+function setTheme(theme) {
+  const root = document.documentElement;
+  if (theme === 'system') delete root.dataset.theme;
+  else root.dataset.theme = theme;
+  try {
+    if (theme === 'system') localStorage.removeItem(THEME_KEY);
+    else localStorage.setItem(THEME_KEY, theme);
+  } catch { /* Applies to this page only. */ }
 }
 
-function keysTable(keys) {
-  return table(['Name', 'Status', 'Created', 'Last used', ''], keys.map(keyRow), {
-    caption: 'API keys',
-    empty: emptyState('No API keys', 'Create a key to automate uploads and management through the API.', { iconName: 'key' }),
-  });
+const themeButtons = () => THEMES.map(([value, label]) => html`<button type="button" data-action="theme" data-value="${value}" aria-pressed="${value === currentTheme()}">${label}</button>`);
+
+async function showKeys() {
+  const keys = (await request(api.api_keys)).filter((key) => !key.revoked_at);
+  render(query('[data-keys]'), keys.length ? table(keys, [
+    { label: 'Name', value: (key) => key.name },
+    { label: 'Created', value: (key) => formatDate(key.created_at) },
+    { label: 'Last used', value: (key) => (key.last_used_at ? formatRelative(key.last_used_at) : 'Never') },
+    { label: '', value: (key) => html`<button class="button button-quiet-danger" type="button" data-action="revoke" data-id="${key.id}" data-name="${key.name}">Revoke</button>` },
+  ]) : html`<p class="muted">You have no keys.</p>`);
 }
 
-export async function renderAccount() {
-  const session = await currentSession();
-  const keys = await request(config.api.api_keys);
-  const { account } = session;
-  const { limits } = config;
-  const used = percent(account.storage_used_bytes, account.storage_quota_bytes);
-
-  setPage(html`${pageHeader('Account', 'Manage your profile, storage, sessions, and API credentials.', {
-    actions: html`<button class="button" type="button" id="logout-button">${icon('logout', 'icon-sm')}Sign out</button>`,
-  })}
-    <div class="split">
-      <section class="card"><form id="profile-form" class="card-body form-grid">
-        <h2>Profile</h2>
-        ${field('Email', html`<input value="${account.email}" disabled>`, { hint: 'Email changes are not supported.' })}
-        ${field('Display name', html`<input name="display_name" value="${account.display_name}" maxlength="${limits.maximum_display_name_bytes}" autocomplete="name" required>`)}
-        <div class="form-actions"><button class="button button-primary" type="submit">Save profile</button><p id="profile-status" class="form-status" role="status" aria-live="polite"></p></div>
-      </form></section>
-      <aside class="card"><div class="card-body form-grid">
-        <div class="metric-label">${icon('storage')}Storage</div>
-        <div class="storage-meter-figures"><strong>${formatBytes(account.storage_used_bytes)}</strong><span class="muted">of ${formatBytes(account.storage_quota_bytes)} · ${used.toFixed(1)}%</span></div>
-        ${progressBar(account.storage_used_bytes, account.storage_quota_bytes, 'Storage quota used')}
-        <dl class="detail-list">
-          <dt>Status</dt><dd>${badge(account.status)}</dd>
-          <dt>Member since</dt><dd>${formatDate(account.created_at)}</dd>
-          <dt>Session expires</dt><dd>${formatDate(session.expires_at)}</dd>
-        </dl>
-      </div></aside>
+export default async function showAccount() {
+  const account = await request(api.account);
+  const { storage_used_bytes: used, storage_quota_bytes: quota } = account;
+  renderPage(html`<div class="page">
+    ${pageHeader('Account', { subtitle: account.email, actions: html`<button class="button" type="button" data-action="logout">${icon('logout')}Sign out</button>` })}
+    <div class="columns">
+      ${section('Profile', html`<form class="form" data-profile>
+        ${field('Name', html`<input name="display_name" value="${account.display_name}" maxlength="${limits.maximum_display_name_bytes}" autocomplete="name" required>`)}
+        <p class="form-error" role="alert" hidden></p>
+        <div class="form-actions"><button class="button button-primary" type="submit">Save name</button></div>
+      </form>`)}
+      ${section('Storage', html`${stats([{ label: 'Used', value: formatBytes(used), detail: `${formatPercent(used, quota, 1)} of ${formatBytes(quota)}` }, { label: 'Free', value: formatBytes(quota - used) }])}<progress value="${used}" max="${quota}" aria-label="Storage used"></progress>`)}
+      ${section('Password', html`<form class="form" data-password>
+        <input type="text" name="username" autocomplete="username" value="${account.email}" hidden>
+        ${field('Current password', html`<input name="current_password" type="password" autocomplete="current-password" required>`)}
+        ${field('New password', html`<input name="new_password" type="password" autocomplete="new-password" minlength="${limits.minimum_password_bytes}" maxlength="${limits.maximum_password_bytes}" required>`, `At least ${limits.minimum_password_bytes} characters. All other devices are signed out.`)}
+        <p class="form-error" role="alert" hidden></p>
+        <div class="form-actions"><button class="button button-primary" type="submit">Change password</button></div>
+      </form>`)}
+      ${section('Appearance', html`<div class="chips" role="group" aria-label="Theme" data-themes>${themeButtons()}</div>`)}
     </div>
+    ${section('API keys', html`<p class="muted">Keys let your programs use the <a href="${config.links.documentation}" target="_blank" rel="noopener">API</a> on your behalf. Never put them into web pages or apps.</p><div data-keys></div>`, { actions: html`<button class="button" type="button" data-action="create">${icon('key')}Create key</button>` })}
+  </div>`);
+  await showKeys();
 
-    <section class="page-section">
-      ${sectionHeading('API keys', 'Bearer credentials for automation. Revoke keys that are unused or may be exposed.')}
-      <section class="card"><form id="key-form" class="card-body form-grid">
-        <div class="form-row" style="align-items:end">
-          ${field('New key name', html`<input name="name" maxlength="${limits.maximum_api_key_name_bytes}" placeholder="e.g. Production uploader" required>`)}
-          <div class="form-actions"><button class="button button-primary" type="submit">${icon('key', 'icon-sm')}Create key</button></div>
-        </div>
-        <p id="key-status" class="form-status" role="status" aria-live="polite"></p>
-        <div id="key-display" class="key-display" hidden></div>
-      </form></section>
-      <div id="keys-table">${keysTable(keys)}</div>
-    </section>`, 'Account');
-
-  const profileForm = query('#profile-form');
-  profileForm.addEventListener('submit', async (event) => {
+  query('[data-profile]').addEventListener('submit', (event) => {
     event.preventDefault();
-    if (!profileForm.reportValidity()) return;
-    const button = profileForm.querySelector('button[type="submit"]');
-    const status = query('#profile-status');
-    try {
-      setBusy(button, true, 'Saving…');
-      setStatus(status, '');
-      await request(config.api.account, jsonRequest('PATCH', Object.fromEntries(new FormData(profileForm))));
-      await currentSession(false);
-      toast('Profile updated.');
-      setStatus(status, 'Saved.', 'success');
-    } catch (error) {
-      setStatus(status, error.message, 'error');
-    } finally {
-      setBusy(button, false);
-    }
+    submitForm(event.target, async (data) => {
+      await request(api.account, { method: 'PATCH', json: { display_name: data.get('display_name') } });
+      toast('Name saved.', 'ok');
+    });
   });
-
-  const reloadKeys = async () => replaceContent(query('#keys-table'), keysTable(await request(config.api.api_keys)));
-
-  const keyForm = query('#key-form');
-  keyForm.addEventListener('submit', async (event) => {
+  query('[data-password]').addEventListener('submit', (event) => {
     event.preventDefault();
-    if (!keyForm.reportValidity()) return;
-    const button = keyForm.querySelector('button[type="submit"]');
-    const status = query('#key-status');
-    try {
-      setBusy(button, true, 'Creating…');
-      setStatus(status, '');
-      const key = await request(config.api.api_keys, jsonRequest('POST', Object.fromEntries(new FormData(keyForm))));
-      const display = query('#key-display');
-      display.hidden = false;
-      replaceContent(display, html`<strong>Copy this key now — it will not be shown again.</strong>
-        <code>${key.api_key}</code>
-        <div class="actions"><button class="button" type="button" id="copy-key">${icon('copy', 'icon-sm')}Copy key</button></div>`);
-      query('#copy-key').addEventListener('click', async () => {
-        try {
-          await copyText(key.api_key);
-          toast('API key copied.');
-        } catch (error) { toast(error.message, 'error'); }
-      });
-      keyForm.reset();
-      await reloadKeys();
-    } catch (error) {
-      setStatus(status, error.message, 'error');
-    } finally {
-      setBusy(button, false);
-    }
+    const form = event.target;
+    submitForm(form, async (data) => {
+      await request(api.password, { method: 'PUT', json: { current_password: data.get('current_password'), new_password: data.get('new_password') } });
+      form.reset();
+      toast('Password changed.', 'ok');
+    });
   });
 
-  query('#keys-table').addEventListener('click', async (event) => {
-    const button = event.target instanceof Element ? event.target.closest('[data-revoke]') : null;
-    if (!button) return;
-    const confirmed = await confirmAction('Revoke API key?', `Clients using “${button.dataset.name}” will lose access immediately.`, 'Revoke key');
-    if (!confirmed) return;
-    setBusy(button, true, 'Revoking…');
-    try {
-      await request(`${config.api.api_keys}/${encodeURIComponent(button.dataset.revoke)}`, { method: 'DELETE' });
-      toast('API key revoked.');
-      await reloadKeys();
-    } catch (error) {
-      setBusy(button, false);
-      toast(error.message, 'error');
-    }
-  });
-
-  query('#logout-button').addEventListener('click', async () => {
-    try {
-      await logout();
-    } finally {
-      window.location.assign(config.routes.login);
-    }
+  const copy = async (button) => toast(await copyText(button.dataset.value) ? 'Copied.' : 'Copying is blocked. Select the text and copy it.');
+  onAction(query('#app'), {
+    logout: (button) => attempt(button, logout),
+    theme: (button) => {
+      setTheme(button.dataset.value);
+      render(query('[data-themes]'), html`${themeButtons()}`);
+    },
+    create: () => formDialog('Create API key', field('Name', html`<input name="name" maxlength="${limits.maximum_api_key_name_bytes}" placeholder="Website backend" required autofocus autocomplete="off">`, 'Helps you recognize the key later.'), {
+      action: 'Create key',
+      submit: async (data) => {
+        const issued = await request(api.api_keys, { method: 'POST', json: { name: data.get('name') } });
+        await showKeys();
+        const dialog = sheet('Your new key', html`<div class="form">${notice('Copy the key now. It is shown only once.', 'warn')}${copyField(issued.name, issued.api_key)}<div class="form-actions"><button class="button button-primary" type="button" data-close>Done</button></div></div>`);
+        onAction(dialog, { copy });
+      },
+    }),
+    revoke: async (button) => {
+      if (!await confirmAction('Revoke key?', `Programs using “${button.dataset.name}” lose access immediately.`, 'Revoke key')) return;
+      if (await attempt(button, () => request(endpoint(api.api_key_template, button.dataset.id), { method: 'DELETE' }))) await showKeys();
+    },
   });
 }

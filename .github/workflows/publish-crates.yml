@@ -24,10 +24,8 @@ jobs:
     steps:
       - name: Check out release source
         uses: actions/checkout@v7
-      - name: Install Rust 1.97.1
-        run: |
-          rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy
-          rustup default 1.97.1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
       - name: Verify release tag matches Cargo package version
         if: github.event_name == 'release'
         shell: bash

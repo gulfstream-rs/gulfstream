@@ -1,16 +1,18 @@
 use axum::{
-    Json,
     extract::State,
     http::{HeaderMap, StatusCode},
 };
 use serde::Serialize;
 
 use crate::{
-    application::sessions::{self, LoginRequest},
-    auth::BrowserSessionIssue,
+    application::{
+        accounts,
+        sessions::{self, LoginRequest},
+    },
     cookie::{self, SetCookie},
     domain::account::{Account, AuthenticationMethod},
     error::AppError,
+    http::extract::ApiJson,
     state::AppState,
 };
 
@@ -23,15 +25,20 @@ pub struct SessionResponse {
 
 pub async fn login(
     State(state): State<AppState>,
-    Json(request): Json<LoginRequest>,
-) -> Result<(StatusCode, HeaderMap, Json<SessionResponse>), AppError> {
+    ApiJson(request): ApiJson<LoginRequest>,
+) -> Result<(StatusCode, HeaderMap, ApiJson<SessionResponse>), AppError> {
     let (account, session) = sessions::login(&state, request).await?;
     let mut headers = HeaderMap::new();
-    append_session_cookie(&state, &mut headers, &session)?;
+    append_session_cookie(
+        &state,
+        &mut headers,
+        &session.session_token,
+        state.config.browser_auth.session_ttl_seconds,
+    )?;
     Ok((
         StatusCode::OK,
         headers,
-        Json(SessionResponse {
+        ApiJson(SessionResponse {
             account,
             csrf_token: session.csrf_token,
             expires_at: session.expires_at,
@@ -42,11 +49,10 @@ pub async fn login(
 pub async fn current(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<SessionResponse>, AppError> {
-    let session = state.auth.refresh_browser_session(&headers).await?;
-    let account =
-        crate::application::accounts::get_account_by_id(&state, &session.account_id).await?;
-    Ok(Json(SessionResponse {
+) -> Result<ApiJson<SessionResponse>, AppError> {
+    let session = state.auth.current_browser_session(&headers).await?;
+    let account = accounts::get_account(&state, &session.account_id).await?;
+    Ok(ApiJson(SessionResponse {
         account,
         csrf_token: session.csrf_token,
         expires_at: session.expires_at,
@@ -59,53 +65,37 @@ pub async fn logout(
 ) -> Result<(StatusCode, HeaderMap), AppError> {
     let authenticated = state.auth.authenticate_for_write(&headers).await?;
     let AuthenticationMethod::BrowserSession { session_id } = authenticated.method else {
-        return Err(AppError::Forbidden);
+        return Err(AppError::Forbidden(
+            "only browser sessions can sign out; revoke the API key instead".to_owned(),
+        ));
     };
     state
         .auth
         .revoke_browser_session(&session_id, &authenticated.account_id)
         .await?;
     let mut response_headers = HeaderMap::new();
-    cookie::append(
-        &mut response_headers,
-        SetCookie {
-            name: &state.config.browser_auth.session_cookie_name,
-            value: "",
-            path: &state.config.browser_auth.session_cookie_path,
-            domain: state.config.browser_auth.session_cookie_domain.as_deref(),
-            max_age_seconds: Some(0),
-            http_only: state.config.browser_auth.session_cookie_http_only,
-            secure: state.config.browser_auth.session_cookie_secure,
-            same_site: state
-                .config
-                .browser_auth
-                .session_cookie_same_site
-                .as_cookie_value(),
-        },
-    )?;
+    append_session_cookie(&state, &mut response_headers, "", 0)?;
     Ok((StatusCode::NO_CONTENT, response_headers))
 }
 
 fn append_session_cookie(
     state: &AppState,
     headers: &mut HeaderMap,
-    session: &BrowserSessionIssue,
+    value: &str,
+    max_age_seconds: i64,
 ) -> Result<(), AppError> {
+    let settings = &state.config.browser_auth;
     cookie::append(
         headers,
         SetCookie {
-            name: &state.config.browser_auth.session_cookie_name,
-            value: &session.session_token,
-            path: &state.config.browser_auth.session_cookie_path,
-            domain: state.config.browser_auth.session_cookie_domain.as_deref(),
-            max_age_seconds: Some(state.config.browser_auth.session_ttl_seconds),
-            http_only: state.config.browser_auth.session_cookie_http_only,
-            secure: state.config.browser_auth.session_cookie_secure,
-            same_site: state
-                .config
-                .browser_auth
-                .session_cookie_same_site
-                .as_cookie_value(),
+            name: &settings.session_cookie_name,
+            value,
+            path: &settings.session_cookie_path,
+            domain: settings.session_cookie_domain.as_deref(),
+            max_age_seconds: Some(max_age_seconds),
+            http_only: settings.session_cookie_http_only,
+            secure: settings.session_cookie_secure,
+            same_site: settings.session_cookie_same_site.as_cookie_value(),
         },
     )
 }

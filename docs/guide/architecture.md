@@ -1,28 +1,33 @@
-# Architecture
+# How it works
 
-Gulfstream uses explicit boundaries and a deliberately small public Rust API:
+![A file goes to Gulfstream, becomes several qualities, and plays on websites, phones and links](/how-it-works.svg)
 
-- **Domain** defines account, media, rendition, job, visibility, status, and analytics values.
-- **Application** implements account, session, upload, media, processing, dashboard, and analytics use cases.
-- **Infrastructure** owns SQLite connections, filesystem layout, FFprobe inspection, and FFmpeg execution.
-- **HTTP** translates configured routes and authentication into application calls and response contracts.
-- **Workers** lease durable jobs, renew leases, retry failures, fence publication, and perform retention cleanup.
-- **Web presentation** provides dependency-free HTML, CSS, and ES modules that consume the public API.
-- **Runtime** initializes tracing, state, routes, workers, graceful shutdown, and the network listener.
+Gulfstream is one process: an HTTP server, background workers and a SQLite database next to a storage directory.
 
-External Rust users see only the configuration types, configured-path helper, and runtime entry point. Internal modules remain private so implementation changes do not accidentally become a public compatibility commitment.
+## The way of a video
 
-## Data flow
+1. **Upload.** The file is streamed to temporary storage, limited, hashed, checked against the quota and moved to its final place. An import from a link is stored as a job first and downloaded by a worker.
+2. **Processing.** FFprobe reads the file. FFmpeg writes one stream per quality and a still image into a staging directory. The finished directory is published in one step, so a half-converted video is never visible.
+3. **Playback.** Opening the player creates a signed playback session. The player switches between qualities as the connection changes.
+4. **Measurement.** Player events and served bytes become daily totals. When ads are on, the server chooses the campaign, verifies the impression and credits the publisher.
 
-1. A direct upload is streamed to temporary storage, bounded, hashed, and moved to durable account storage.
-2. A remote import stores a durable job first. The worker validates DNS and every redirect, streams the source to bounded storage, and records its checksum.
-3. A transcode job probes the source and selects configured profiles that do not violate the upscale policy.
-4. FFmpeg writes each rendition into a staging directory. Gulfstream validates outputs and atomically publishes the stream directory and database rows.
-5. Playback creates a persisted session. Player events update daily aggregates and exact daily unique-viewer records.
-6. Stream wrappers record bytes actually emitted, including partial and abandoned responses.
+## Parts of the code
 
-## Durability and concurrency
+| Module | Responsibility |
+| --- | --- |
+| `domain` | Values such as visibility, job status and campaign kind |
+| `application` | Accounts, uploads, analytics, ads, payouts: the rules and their SQL |
+| `infrastructure` | Database, storage, FFmpeg, geolocation, rate limits |
+| `http` | Routes, authentication, response formats, the player and the web shell |
+| `workers` | Job execution, retries, retention |
+| `web/`, `templates/` | Browser interface and player, without a framework or a build step |
 
-Jobs are stored in SQLite, claimed with leases, renewed while external processes run, and fenced during final publication. Retries use configured attempts and backoff. Deletion cancels queued work, waits on active media work, and prevents stale workers from republishing deleted content.
+The Rust library exposes only the configuration types and the entry point of the server. Everything else is private and may change.
 
-Pagination and status parsing are centralized at the HTTP/domain boundaries. Application pages use a shared response type, avoiding duplicated response contracts across media and processing endpoints.
+## What happens when something fails
+
+- **The server stops.** Running jobs are interrupted, get their attempt back and continue after the restart.
+- **The server crashes.** A job belongs to a worker only for `jobs.lease_seconds`. When nobody renews the lease, another worker takes over; the previous owner can no longer publish.
+- **A step fails.** The job is repeated with growing delays, up to `jobs.maximum_attempts`. A damaged file fails at once, because repeating cannot help.
+- **Too many requests.** Above `server.max_in_flight_requests` the server answers `503` with `Retry-After` at once. Requests that take longer than `server.request_timeout_seconds` end the same way.
+- **A client repeats an upload.** With the same `Idempotency-Key` it receives the video created before.

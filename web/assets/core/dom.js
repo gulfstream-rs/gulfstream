@@ -1,58 +1,40 @@
-export const app = document.querySelector('#app');
+import { config } from './config.js';
 
-export function query(selector, root = document) {
-  const element = root.querySelector(selector);
-  if (!element) throw new Error(`Required element not found: ${selector}`);
-  return element;
+export const query = (selector, scope = document) => scope.querySelector(selector);
+export const queryAll = (selector, scope = document) => [...scope.querySelectorAll(selector)];
+
+/** Replaces the content of an element with an `html` template result. */
+export function render(element, content) {
+  element.innerHTML = String(content);
 }
 
-/** Replaces the page content with trusted markup produced by `html`. */
-export function setPage(content, title) {
-  app.innerHTML = String(content);
-  app.setAttribute('aria-busy', 'false');
-  if (title) {
-    const titleNode = document.querySelector('[data-page-title]');
-    if (titleNode) titleNode.textContent = title;
-    const siteName = window.GULFSTREAM_CONFIG?.site?.name;
-    document.title = siteName ? `${title} · ${siteName}` : title;
+/** Renders the page body. */
+export function renderPage(content, title) {
+  const app = query('#app');
+  render(app, content);
+  app.removeAttribute('aria-busy');
+  if (title) document.title = `${title} · ${config.site.name}`;
+}
+
+/** Runs the handler named by `data-action` of the clicked element. */
+export function onAction(scope, handlers) {
+  scope.addEventListener('click', (event) => {
+    const element = event.target.closest('[data-action]');
+    if (element && scope.contains(element)) handlers[element.dataset.action]?.(element, event);
+  });
+}
+
+export async function copyText(value) {
+  try {
+    await navigator.clipboard.writeText(value);
+    return true;
+  } catch {
+    // Clipboard access needs HTTPS or localhost.
+    return false;
   }
-  app.focus({ preventScroll: true });
-}
-
-export function replaceContent(element, content) {
-  if (element) element.innerHTML = String(content);
-}
-
-/** Copies only the allow-listed query parameters from the current URL. */
-export function allowedQuery(keys) {
-  const source = new URLSearchParams(window.location.search);
-  const target = new URLSearchParams();
-  for (const key of keys) {
-    const value = source.get(key);
-    if (value) target.set(key, value);
-  }
-  return { source, target };
 }
 
 export function labelize(value) {
-  return String(value ?? '')
-    .replaceAll('_', ' ')
-    .replace(/\b\w/g, (letter) => letter.toUpperCase());
-}
-
-export async function copyText(text) {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-  const area = document.createElement('textarea');
-  area.value = text;
-  area.setAttribute('readonly', '');
-  area.style.position = 'fixed';
-  area.style.opacity = '0';
-  document.body.append(area);
-  area.select();
-  const copied = document.execCommand('copy');
-  area.remove();
-  if (!copied) throw new Error('Copying is not supported by this browser.');
+  const text = String(value ?? '').replaceAll('_', ' ');
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }

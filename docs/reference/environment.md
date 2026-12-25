@@ -1,17 +1,17 @@
 # Environment variables
 
-Gulfstream reads one required configuration path and expands `${NAME}` placeholders inside TOML basic strings.
+The server needs one variable, the path of its configuration. All others appear in the configuration as `${NAME}` and can have any name you like.
 
 | Variable | Purpose |
-|---|---|
-| `GULFSTREAM_CONFIG` | Path to the active TOML file; may be replaced by `--config` |
-| `GULFSTREAM_ADMIN_TOKEN` | Registration secret when mode is `admin_token` |
-| `GULFSTREAM_PASSWORD_PEPPER` | Server-side password pepper |
-| `GULFSTREAM_SESSION_SIGNING_KEY` | Browser-session and CSRF verifier key |
-| `GULFSTREAM_API_KEY_PEPPER` | API-key verifier pepper |
-| `GULFSTREAM_PLAYBACK_SIGNING_KEY` | Private playback-token signer |
-| `GULFSTREAM_VIEWER_HASH_KEY` | Key for privacy-preserving viewer identifiers |
+| --- | --- |
+| `GULFSTREAM_CONFIG` | path of the configuration file; `--config` has priority |
+| `GULFSTREAM_ADMIN_TOKEN` | registration token in `admin_token` mode |
+| `GULFSTREAM_PASSWORD_PEPPER` | protects password hashes |
+| `GULFSTREAM_SESSION_SIGNING_KEY` | signs browser sessions and CSRF tokens |
+| `GULFSTREAM_API_KEY_PEPPER` | protects API key hashes |
+| `GULFSTREAM_PLAYBACK_SIGNING_KEY` | signs private links, playback sessions and ad events |
+| `GULFSTREAM_VIEWER_HASH_KEY` | makes viewers anonymous |
 
-The names above are conventions used by the example configuration. Placeholders can refer to differently named variables when the TOML file is customized.
+`scripts/generate-secrets.sh` prints a value for each secret. Changing the pepper of passwords or API keys makes the existing ones useless; changing a signing key ends sessions and links.
 
-`docker-compose.yml` also accepts `GULFSTREAM_PORT`, `GULFSTREAM_DATA_DIRECTORY`, and `GULFSTREAM_CONFIG_FILE` for host deployment paths.
+`docker-compose.yml` also understands `GULFSTREAM_PORT`, `GULFSTREAM_DATA_DIRECTORY` and `GULFSTREAM_CONFIG_FILE`.

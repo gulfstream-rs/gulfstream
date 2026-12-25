@@ -43,9 +43,25 @@ pub fn title_from_filename(filename: &str) -> String {
         .to_owned()
 }
 
+/// Essence of a media type: lower case, without parameters.
+#[must_use]
+pub fn normalize_mime_type(value: &str) -> Option<String> {
+    let essence = value.split(';').next()?.trim().to_ascii_lowercase();
+    (!essence.is_empty()).then_some(essence)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::clean_filename;
+    use super::{clean_filename, normalize_mime_type};
+
+    #[test]
+    fn mime_types_are_reduced_to_their_essence() {
+        assert_eq!(
+            normalize_mime_type("Video/MP4; codecs=\"avc1\"").as_deref(),
+            Some("video/mp4")
+        );
+        assert_eq!(normalize_mime_type(" ; x"), None);
+    }
 
     #[test]
     fn filename_cleanup_removes_paths_and_unsafe_characters() {

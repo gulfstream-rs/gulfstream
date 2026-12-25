@@ -24,8 +24,10 @@ Include the affected version, deployment context, reproduction steps, impact, an
 ## Security properties
 
 - Account passwords use configurable Argon2id parameters and a server-side pepper.
-- API keys are returned once and stored as Argon2id verifiers with a server-side pepper.
+- API keys are random, returned once and stored as keyed hashes with a server-side pepper.
 - Browser sessions and CSRF values are stored as keyed hashes and expire by absolute and idle deadlines.
+- Forwarded client addresses and countries are accepted only from configured proxy networks.
+- Ad events are signed, and an impression is billed only after the server has measured its viewing time.
 - State-changing browser-session requests require a CSRF token; bearer API-key requests do not depend on cookies.
 - Private playback uses short-lived signed tokens redeemed into path-scoped cookies.
 - Request tracing records URL paths rather than complete URIs, avoiding query-token disclosure.

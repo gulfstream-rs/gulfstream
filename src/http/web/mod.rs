@@ -1,3 +1,6 @@
+//! Server-rendered shell of the web interface. The pages themselves are
+//! rendered in the browser from the public API.
+
 mod runtime;
 
 use axum::{
@@ -12,80 +15,87 @@ use crate::{
     state::AppState,
 };
 
-pub async fn root(State(state): State<AppState>) -> Result<Response, AppError> {
+/// Placeholders every web template must contain.
+pub const SHELL_MARKERS: &[&str] = &[
+    "{{PAGE_TITLE}}",
+    "{{PAGE_ID_JSON}}",
+    "{{SITE_NAME}}",
+    "{{ASSET_BASE}}",
+    "{{RUNTIME_CONFIG_JSON}}",
+];
+
+/// The shell loads scripts and styles only from this server and cannot be
+/// framed.
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data: blob:; \
+     object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+/// A page of the web interface.
+#[derive(Debug)]
+pub struct WebPage {
+    pub path: &'static str,
+    pub title: &'static str,
+    /// Selects the page module in the browser.
+    pub id: &'static str,
+}
+
+const fn page(path: &'static str, title: &'static str, id: &'static str) -> WebPage {
+    WebPage { path, title, id }
+}
+
+pub const PAGES: &[WebPage] = &[
+    page("/", "Dashboard", "dashboard"),
+    page("/register", "Create account", "register"),
+    page("/login", "Sign in", "login"),
+    page("/upload", "Upload", "upload"),
+    page("/media", "Library", "media"),
+    page("/media/{media_id}", "Video", "media_detail"),
+    page("/jobs", "Processing", "jobs"),
+    page("/analytics", "Analytics", "analytics"),
+    page("/monetization", "Monetization", "monetization"),
+    page("/account", "Account", "account"),
+    page("/admin", "Administration", "admin"),
+    page("/admin/accounts", "Accounts", "admin_accounts"),
+    page("/admin/campaigns", "Campaigns", "admin_campaigns"),
+    page("/admin/payouts", "Payouts", "admin_payouts"),
+];
+
+pub async fn root(State(state): State<AppState>) -> Response {
     let destination = if state.config.web.enabled {
         &state.config.routes.web
     } else {
         &state.config.routes.openapi
     };
-    redirect(destination)
+    (StatusCode::SEE_OTHER, [(header::LOCATION, destination)]).into_response()
 }
 
-macro_rules! page_handler {
-    ($name:ident, $title:literal, $page_id:literal) => {
-        pub async fn $name(State(state): State<AppState>) -> Result<Response, AppError> {
-            render(&state, $title, $page_id)
-        }
-    };
-}
-
-page_handler!(dashboard, "Dashboard", "dashboard");
-page_handler!(register, "Create account", "register");
-page_handler!(login, "Login", "login");
-page_handler!(upload, "Upload", "upload");
-page_handler!(media, "Media", "media");
-page_handler!(media_detail, "Media details", "media_detail");
-page_handler!(jobs, "Processing", "jobs");
-page_handler!(analytics, "Analytics", "analytics");
-page_handler!(account, "Account", "account");
-
-fn render(state: &AppState, title: &str, page_id: &str) -> Result<Response, AppError> {
-    if !state.config.web.enabled {
-        return Err(AppError::NotFound("web interface is disabled".to_owned()));
-    }
-
-    let runtime_json = script_json(&runtime::build(state))?;
-    let page_id_json = script_json(page_id)?;
-    let asset_base = format!(
-        "{}{}",
-        state.config.routes.web, state.config.web.assets_route
-    );
-    let page_title = html_escape(title);
-    let site_name = html_escape(&state.config.web.site_name);
-    let tagline = html_escape(&state.config.web.tagline);
-    let asset_base = html_escape(&asset_base);
+pub fn render(State(state): State<AppState>, page: &WebPage) -> Result<Response, AppError> {
+    let web = &state.config.web;
+    let asset_base = format!("{}{}", state.config.routes.web, web.assets_route);
     let html = substitute(
         &state.web_template,
         &[
-            ("{{PAGE_TITLE}}", &page_title),
-            ("{{PAGE_ID_JSON}}", &page_id_json),
-            ("{{SITE_NAME}}", &site_name),
-            ("{{TAGLINE}}", &tagline),
-            ("{{ASSET_BASE}}", &asset_base),
-            ("{{RUNTIME_CONFIG_JSON}}", &runtime_json),
+            ("{{PAGE_TITLE}}", &html_escape(page.title)),
+            ("{{PAGE_ID_JSON}}", &script_json(page.id)?),
+            ("{{SITE_NAME}}", &html_escape(&web.site_name)),
+            ("{{TAGLINE}}", &html_escape(&web.tagline)),
+            ("{{ASSET_BASE}}", &html_escape(&asset_base)),
+            (
+                "{{RUNTIME_CONFIG_JSON}}",
+                &script_json(&runtime::build(&state))?,
+            ),
         ],
     );
-
     let mut response = Html(html).into_response();
-    response.headers_mut().insert(
+    let headers = response.headers_mut();
+    headers.insert(
         header::CACHE_CONTROL,
-        state
-            .config
-            .web
-            .cache_control
+        web.cache_control
             .parse::<HeaderValue>()
             .map_err(AppError::internal)?,
     );
-    Ok(response)
-}
-
-fn redirect(location: &str) -> Result<Response, AppError> {
-    let mut response = StatusCode::SEE_OTHER.into_response();
-    response.headers_mut().insert(
-        header::LOCATION,
-        location
-            .parse::<HeaderValue>()
-            .map_err(AppError::internal)?,
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
     );
     Ok(response)
 }

@@ -2,14 +2,19 @@ use serde::Serialize;
 use sqlx::Row;
 
 use crate::{
-    application::page::Page, domain::account::AuthenticatedAccount, error::AppError,
+    application::page::Page,
+    domain::{
+        account::AuthenticatedAccount,
+        media::{JobKind, JobStatus},
+    },
+    error::AppError,
     state::AppState,
 };
 
 #[derive(Clone, Debug)]
 pub struct JobFilter {
-    pub status: Option<String>,
-    pub kind: Option<String>,
+    pub status: Option<JobStatus>,
+    pub kind: Option<JobKind>,
     pub page: u32,
     pub page_size: u32,
     pub offset: i64,
@@ -45,10 +50,10 @@ pub async fn list(
            AND (? IS NULL OR media_jobs.kind = ?)",
     )
     .bind(&authenticated.account_id)
-    .bind(filter.status.as_deref())
-    .bind(filter.status.as_deref())
-    .bind(filter.kind.as_deref())
-    .bind(filter.kind.as_deref())
+    .bind(filter.status.map(JobStatus::as_str))
+    .bind(filter.status.map(JobStatus::as_str))
+    .bind(filter.kind.map(JobKind::as_str))
+    .bind(filter.kind.map(JobKind::as_str))
     .fetch_one(&state.pool)
     .await?;
     let rows = sqlx::query(
@@ -62,10 +67,10 @@ pub async fn list(
          ORDER BY media_jobs.created_at DESC LIMIT ? OFFSET ?",
     )
     .bind(&authenticated.account_id)
-    .bind(filter.status.as_deref())
-    .bind(filter.status.as_deref())
-    .bind(filter.kind.as_deref())
-    .bind(filter.kind.as_deref())
+    .bind(filter.status.map(JobStatus::as_str))
+    .bind(filter.status.map(JobStatus::as_str))
+    .bind(filter.kind.map(JobKind::as_str))
+    .bind(filter.kind.map(JobKind::as_str))
     .bind(i64::from(filter.page_size))
     .bind(filter.offset)
     .fetch_all(&state.pool)

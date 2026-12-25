@@ -16,6 +16,11 @@ impl Pagination {
         }
     }
 
+    /// Size of a ranking without pages.
+    pub fn limit(limit: Option<u32>, config: &ApiConfig) -> u32 {
+        Self::from_query(None, limit, config).page_size
+    }
+
     pub fn offset(self) -> i64 {
         i64::from(self.page.saturating_sub(1)) * i64::from(self.page_size)
     }

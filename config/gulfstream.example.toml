@@ -1,14 +1,19 @@
 [server]
 bind = "0.0.0.0:8080"
 public_base_url = "http://localhost:8080"
+# Direct uploads only; every other route accepts max_json_body_bytes.
 max_request_body_bytes = 10747904000
+max_json_body_bytes = 1048576
+# Excess requests are answered with 503 and Retry-After instead of queueing.
 max_in_flight_requests = 512
+# Deadline of a request, except uploads and stream bodies.
+request_timeout_seconds = 30
 shutdown_grace_seconds = 30
 cors_allowed_origins = ["http://localhost:8080"]
 cors_allow_credentials = true
 
 [routes]
-api = "/api"
+api = "/api/v1"
 web = "/app"
 watch = "/watch"
 stream = "/stream"
@@ -34,7 +39,7 @@ documentation_url = "https://gulfstream-rs.github.io/gulfstream/"
 support_url = "https://github.com/gulfstream-rs/gulfstream/issues"
 date_locale = "en-US"
 time_zone = "UTC"
-brand_color = "#2563eb"
+brand_color = "#0b7d88"
 dashboard_reporting_days = 30
 dashboard_refresh_seconds = 30
 jobs_refresh_seconds = 10
@@ -59,10 +64,10 @@ preserve_deleted_media = false
 [streaming]
 player_cache_control = "private, no-store"
 token_redirect_cache_control = "private, no-store"
-playlist_cache_control = "no-cache, no-store, must-revalidate"
+playlist_cache_control = "no-cache"
 segment_cache_control = "public, max-age=31536000, immutable"
 source_cache_control = "private, max-age=3600, no-transform"
-private_asset_cache_control = "private, no-store"
+private_asset_cache_control = "private, no-cache"
 enable_range_requests = true
 
 [registration]
@@ -96,11 +101,10 @@ maintenance_interval_seconds = 3600
 [security]
 api_key_prefix = "gfs"
 api_key_pepper = "${GULFSTREAM_API_KEY_PEPPER}"
-api_key_argon2_memory_kib = 19456
-api_key_argon2_iterations = 2
-api_key_argon2_parallelism = 1
 playback_signing_key = "${GULFSTREAM_PLAYBACK_SIGNING_KEY}"
+# Lifetime of a shareable private link, and of the viewing session it opens.
 playback_token_ttl_seconds = 900
+playback_session_ttl_seconds = 21600
 
 [uploads]
 minimum_source_bytes = 1
@@ -125,8 +129,9 @@ use_system_proxy = false
 [jobs]
 worker_count = 2
 poll_interval_ms = 750
-lease_seconds = 7200
-lease_renewal_interval_seconds = 60
+# A crashed worker's job is picked up again after this time.
+lease_seconds = 300
+lease_renewal_interval_seconds = 30
 maximum_attempts = 3
 retry_base_delay_seconds = 30
 
@@ -151,6 +156,11 @@ audio_channels = 2
 ffmpeg_threads = 0
 retain_original = true
 allow_upscale = false
+# Still image for the library, the player and link previews.
+poster_enabled = true
+poster_filename = "poster.jpg"
+poster_maximum_height = 720
+poster_position_fraction = 0.1
 extra_input_arguments = []
 extra_output_arguments = []
 
@@ -221,25 +231,37 @@ raw_event_retention_days = 90
 playback_session_retention_days = 90
 maintenance_interval_seconds = 3600
 record_byte_events = false
-# A view becomes "qualified" (the monetizable unit) after this much
+# A view becomes "qualified" (engaged) after this much
 # server-measured watch time, or after this fraction of shorter videos.
 qualified_view_seconds = 30
 qualified_view_minimum_fraction = 0.5
+# Share of the video that must be watched before "ended" counts as completed.
+completed_view_minimum_fraction = 0.8
+flush_interval_seconds = 5
+# Owners previewing their own media are not counted and see no ads.
+count_owner_views = false
+# Case-insensitive user-agent fragments that never count as viewers.
+excluded_user_agents = ["bot", "crawler", "spider", "slurp", "facebookexternalhit", "embedly", "preview", "headless", "lighthouse", "curl/", "wget/", "python-requests", "go-http-client", "uptime", "pingdom"]
 
 [player]
 template_path = "templates/player.html"
-hls_javascript_url = "https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"
+hls_javascript_url = "https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js"
+hls_javascript_integrity = "sha384-OYXwUsBNRex9vwWB4Qxhv5BJQXmysScivKT6Q/AC3xiCOcczxtUcVMrTZ4DbM7M2"
 
 [observability]
 log_filter = "gulfstream=info,tower_http=info"
 json_logs = false
 
-# Playback abuse and bandwidth protection. Limits are per client address
+# Abuse and bandwidth protection. Limits are per client address
 # (IPv6 grouped by /64) and per process; 0 disables a limit.
 [protection]
-# Set only behind a trusted reverse proxy/CDN, e.g. "x-forwarded-for" or
-# "cf-connecting-ip"; otherwise clients could spoof their address.
+# Networks of your reverse proxy or CDN, e.g. ["127.0.0.1/32", "10.0.0.0/8"].
+# Forwarding headers from any other peer are ignored, so they cannot be spoofed.
+trusted_proxies = []
 # client_ip_header = "x-forwarded-for"
+api_requests_per_second = 20
+api_request_burst = 200
+auth_attempts_per_minute = 10
 stream_requests_per_second = 30
 stream_request_burst = 300
 sessions_per_minute = 60
@@ -273,5 +295,35 @@ default_height = 360
 #     https://db-ip.com/db/download/ip-to-country-lite
 #   MaxMind GeoLite2 Country (free account + EULA), IPinfo Lite (CC BY-SA 4.0).
 # database_path = "data/geo/dbip-country-lite.mmdb"
-# Trusted CDN header with the country code; takes precedence when present.
+# Country header set by a proxy in protection.trusted_proxies; takes precedence.
 # country_header = "cf-ipcountry"
+# A replaced database file is picked up without a restart.
+reload_interval_seconds = 3600
+
+# Ads and revenue share. Nothing is shown until an administrator creates a
+# campaign. Amounts are millionths of the currency (1000000 = 1.00).
+[monetization]
+enabled = true
+currency = "USD"
+# Publisher share in basis points (5500 = 55 %); overridable per account.
+default_revenue_share_bps = 5500
+# Approve publishers without a manual review.
+auto_approve = false
+# Also run ads on media of accounts outside the program (operator keeps 100 %).
+serve_on_unenrolled_accounts = false
+# terms_url = "https://video.example.com/publisher-terms"
+hold_days = 30
+minimum_payout_micros = 50000000
+payout_methods = ["bank_transfer", "paypal"]
+minimum_media_seconds = 15
+# Watch time between mid-roll breaks; 0 disables mid-rolls.
+mid_roll_interval_seconds = 480
+# Seconds on screen before an impression is billed (IAB/MRC video: 2).
+viewable_seconds = 2
+impression_ttl_seconds = 900
+ad_load_timeout_seconds = 6
+# Billing caps per UTC day against invalid traffic.
+maximum_billable_impressions_per_viewer = 40
+maximum_billable_impressions_per_network = 300
+# Individual impressions; daily totals are permanent. 0 keeps everything.
+impression_retention_days = 400

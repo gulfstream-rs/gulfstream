@@ -1,208 +1,82 @@
-# Gulfstream
+<p align="center"><img src="docs/public/logo.svg" width="96" alt=""></p>
+<h1 align="center">Gulfstream</h1>
+<p align="center">Your own video platform: uploads, adaptive streaming, an embeddable player, audience analytics, and ads whose revenue you share with publishers.</p>
+<p align="center">
+  <a href="https://gulfstream-rs.github.io/gulfstream/">Documentation</a> ·
+  <a href="https://gulfstream-rs.github.io/gulfstream/guide/quick-start">Quick start</a> ·
+  <a href="https://gulfstream-rs.github.io/gulfstream/reference/api">API</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-<img src="docs/public/scr.png">
+![A file goes to Gulfstream, becomes several qualities, and plays on websites, phones and links](docs/public/how-it-works.svg)
 
-Gulfstream is a configurable Rust video API and responsive management application for account management, direct uploads, protected URL imports, durable FFmpeg processing, adaptive HLS playback, and persisted analytics.
+One Rust server with one configuration file. FFmpeg prepares the videos, SQLite keeps the data, and the web interface needs no build step.
 
-- **Repository:** <https://github.com/gulfstream-rs/gulfstream>
-- **Documentation:** <https://gulfstream-rs.github.io/gulfstream/>
-- **OpenAPI:** served by each running instance at its configured OpenAPI route
-- **Rustdoc:** <https://gulfstream-rs.github.io/gulfstream/rustdoc/gulfstream/>
-- **Changelog:** [CHANGELOG.md](CHANGELOG.md)
+![Dashboard with views, earnings and recent videos](docs/public/dashboard.png)
 
-## Features
+## What you get
 
-- Email/password account registration and login
-- Configurable open, administrator-token, or disabled registration
-- HttpOnly browser sessions with CSRF protection, absolute expiry, idle expiry, and session limits
-- Revocable bearer API keys stored as Argon2id verifiers
-- Streaming multipart uploads with size, content-type, filename, checksum, and quota enforcement
-- Protected remote imports with DNS/redirect revalidation, SSRF controls, bounded timeouts, byte limits, and optional proxy use
-- Durable SQLite-backed jobs with leasing, renewal, retries, cancellation, and publication fencing
-- Real FFprobe inspection and FFmpeg adaptive HLS conversion
-- Configurable renditions, codecs, bitrates, GOP alignment, segment duration, fMP4 or MPEG-TS output, retention, and extra arguments
-- Public, unlisted, and private media with short-lived signed playback authorization
-- HTML5 playback, HLS assets, original-source streaming, and HTTP byte ranges
-- Embeddable player (`/embed/{id}`) with autoplay, loop, and start options, a `postMessage` API, and oEmbed discovery
-- Playback protection: per-client request, session, and concurrency limits, bandwidth pacing, a global egress cap, and hotlink blocking
-- Persisted views, qualified (monetizable) views, unique viewers, play starts, completed views, watch time, and bytes actually emitted
-- Country analytics from a CDN header or a free MaxMind DB country database (DB-IP Lite, GeoLite2, IPinfo Lite)
-- Configurable analytics retention and reporting windows
-- Responsive, accessible, dependency-free management dashboard for every operator workflow
-- Runtime-resolved OpenAPI 3.1 contract
-- Docker, Docker Compose, GitHub Actions, crates.io release automation, VitePress documentation, Rustdoc, and Dependabot
+- **Videos.** Uploads from a browser, a phone or the API, imports from links, HLS in the qualities you define, still images, and private videos with temporary links.
+- **A player people like.** Touch, keyboard, quality and speed, picture in picture, resume. Embeds with oEmbed and a `postMessage` API.
+- **Honest numbers.** Views, unique viewers and server-measured watch time by country, device and source. Bots and your own previews do not count, and IP addresses are never stored.
+- **Ads with revenue share.** Your own video ads or VAST networks, budgets and targeting, viewable impressions, holds, payouts.
+- **An API that forgives.** Idempotent uploads, one error format, request IDs, `Retry-After`, and an OpenAPI 3.1 document that always matches the server.
+- **A calm night.** Jobs survive crashes, overload is refused early, limits protect the line, and shutdown is clean.
 
 ## Quick start
 
-Docker Compose is the fastest supported launch path. FFmpeg and FFprobe are included in the runtime image.
-The container's bundled media tools and runtime retain their own licenses as documented in `THIRD_PARTY_NOTICES.md`.
+You need Docker with Compose.
 
 ```bash
 git clone https://github.com/gulfstream-rs/gulfstream.git
 cd gulfstream
-
 cp config/gulfstream.example.toml config/gulfstream.toml
-{
-  printf '%s\n' 'GULFSTREAM_CONFIG=config/gulfstream.toml'
-  ./scripts/generate-secrets.sh
-} > .env
-
+./scripts/generate-secrets.sh > .env
 docker compose up --build
 ```
 
-Open:
-
-- Web application: `http://localhost:8080/app`
-- OpenAPI: `http://localhost:8080/openapi.yaml`
-- Readiness: `http://localhost:8080/health/ready`
-
-The example configuration uses administrator-token registration. Enter the `GULFSTREAM_ADMIN_TOKEN` value from `.env` on the registration page.
-
-For unrestricted registration, set:
-
-```toml
-[registration]
-mode = "open"
-```
-
-For complete installation, configuration, production, and API instructions, read the [documentation](https://gulfstream-rs.github.io/gulfstream/).
-
-## Run from source
-
-Requirements:
-
-- Rust 1.97.1
-- FFmpeg and FFprobe
-- a C/C++ build environment required by the selected Rust target
+Open <http://localhost:8080/app/register>, enter the `GULFSTREAM_ADMIN_TOKEN` from `.env`, and create your account. Then make it the administrator:
 
 ```bash
-cp config/gulfstream.example.toml config/gulfstream.toml
-./scripts/generate-secrets.sh > .env
-set -a
-. ./.env
-set +a
-cargo run --release -- --config config/gulfstream.toml
+docker compose exec gulfstream gulfstream admin grant you@example.com
 ```
 
-`GULFSTREAM_CONFIG=config/gulfstream.toml cargo run --release` is equivalent.
+Images for `linux/amd64` and `linux/arm64` are published as `ghcr.io/gulfstream-rs/gulfstream`. To run without Docker, see [Run from source](https://gulfstream-rs.github.io/gulfstream/guide/quick-start#run-from-source).
 
-## First API request
+## Share ad revenue
 
-Register and sign in through the web interface, create an API key under **Account**, and copy it immediately. The plaintext key is not stored and cannot be shown again.
+![An ad plays, is billed after two seconds on screen, and the publisher is credited](docs/public/ads.svg)
+
+Publishers apply, you approve them and create a campaign. The server picks a campaign for each viewer, bills the impression once it has really been seen, and splits the revenue: by default 55 % for the publisher, or any share you set per account. After a hold against invalid traffic, publishers request payouts, and you confirm the transfer.
+
+[Ads and revenue share](https://gulfstream-rs.github.io/gulfstream/guide/monetization)
+
+## Use the API
+
+![Uploading a video with curl and polling until it is ready](docs/public/api.svg)
 
 ```bash
-export GULFSTREAM_API_KEY='gfs_…'
-
-curl \
-  -H "Authorization: Bearer $GULFSTREAM_API_KEY" \
-  http://localhost:8080/api/dashboard
+curl http://localhost:8080/api/v1/media \
+  -H "Authorization: Bearer $KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -F 'title=My first video' -F 'visibility=unlisted' \
+  -F 'file=@video.mp4;type=video/mp4'
 ```
 
-Upload one video:
+Your server describes all endpoints at `/openapi.yaml`. The [API guide](https://gulfstream-rs.github.io/gulfstream/reference/api) explains errors, retries and lists.
+
+## Development
+
+Rust 1.100.1 is installed by `rustup` automatically. You also need Node.js 22 or newer, FFmpeg and FFprobe.
 
 ```bash
-curl -X POST http://localhost:8080/api/media \
-  -H "Authorization: Bearer $GULFSTREAM_API_KEY" \
-  -F 'file=@video.mp4;type=video/mp4' \
-  -F 'title=Example video' \
-  -F 'description=Uploaded through the API' \
-  -F 'visibility=private'
+make verify                                                   # everything CI checks
+node scripts/smoke-test.mjs http://localhost:8080 video.mp4   # test a running server
+cd docs && npm ci && npm run docs:dev                         # documentation
 ```
 
-The source is durably stored before a transcode job is queued. Poll the returned media resource or processing jobs until the media status becomes `ready` or `failed`.
-
-## Web application
-
-The web application uses no frontend framework or separate backend. A server-rendered shell loads modular CSS and ES modules that call the same public API used by external clients. Available pages cover:
-
-- registration and login
-- dashboard metrics, storage usage, status breakdowns, and automatic refresh
-- drag-and-drop upload with progress and protected URL import
-- responsive media search, filters, configurable pagination, details, editing, playback, retry, and safe deletion
-- durable processing jobs with status filters and automatic refresh
-- analytics totals, completion metrics, and daily charts
-- account profile, one-time API-key display/copy, revocation, and logout
-
-Routes, branding, external links, feature flags, limits, registration policy, and CSRF header names are injected from validated server configuration.
-
-## Configuration
-
-Copy `config/gulfstream.example.toml` and modify it for the environment. Gulfstream has no hidden runtime defaults: every required field must be present and valid. Configuration covers:
-
-- listener, public URL, CORS, request limits, and shutdown
-- every public route prefix
-- web templates, assets, branding, links, and cache policy
-- SQLite pool and durability settings
-- durable, temporary, stream, original, and trash storage
-- registration, passwords, sessions, cookies, CSRF, API keys, and playback tokens
-- upload and protected import controls
-- worker concurrency, leases, retries, and polling
-- FFmpeg/FFprobe commands, rendition profiles, codecs, HLS packaging, and retention
-- analytics cookies, heartbeat limits, reporting, and retention
-- player template and optional hls.js URL
-- tracing filters and JSON logs
-
-`${VARIABLE}` placeholders inside TOML strings are resolved from the environment. Missing variables fail startup.
-
-## Documentation development
-
-The documentation site uses VitePress `2.0.0-alpha.19` and Node.js 22 or newer.
-
-```bash
-cd docs
-npm ci
-npm run docs:dev
-```
-
-Build it with:
-
-```bash
-npm run docs:build
-```
-
-## Quality commands
-
-Run the complete local gate:
-
-```bash
-make verify
-```
-
-Or run each step directly:
-
-```bash
-cargo fmt --all -- --check
-cargo check --all-targets --all-features
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-targets --all-features
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
-cargo build --release
-cargo publish --dry-run
-node scripts/validate-web.mjs
-```
-
-Contributor workflow and review expectations are documented in [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Release automation
-
-- `ci.yml` validates web assets, formats, checks, lints, tests, builds Rustdoc and release artifacts, performs a crates.io dry run, and builds VitePress.
-- `docs.yml` publishes VitePress and generated Rustdoc to GitHub Pages from `main`.
-- `publish-crates.yml` validates a published GitHub release tag and publishes the matching package to crates.io using the `CARGO_REGISTRY_TOKEN` secret.
-- `security.yml` enforces license, source, ban, and advisory policy with cargo-deny.
-- Dependabot checks Cargo, npm, and GitHub Actions dependencies weekly.
-
-Before enabling documentation deployment, select **GitHub Actions** as the Pages source. Before automated crates.io releases, complete the one-time package bootstrap described in the [release guide](docs/guide/releasing.md) and store the crates.io token in the repository's `CARGO_REGISTRY_TOKEN` secret (or the `crates-io` environment).
-
-## Storage and database
-
-SQLite stores accounts, hashed credentials, media metadata, renditions, durable jobs, browser sessions, playback sessions, raw events, exact unique-viewer rows, and daily aggregates. Filesystem storage contains originals and generated HLS assets.
-
-Back up the database and storage tree as one consistency unit. The worker publication path uses staging directories and state/lease checks so incomplete or stale work is not exposed as ready media.
-
-## Security
-
-Read [SECURITY.md](SECURITY.md) before production deployment. At minimum, terminate HTTPS, enable secure cookies, use independent high-entropy secrets, restrict CORS to exact origins, keep private-network imports disabled unless explicitly required, and run the service as an unprivileged user.
+See [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 
 ## License
 
-MIT
+[MIT](https://github.com/gulfstream-rs/gulfstream/blob/main/LICENSE). FFmpeg in the Docker image has its own license; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,6 +1,7 @@
-use chrono::Utc;
+use std::collections::HashMap;
+
 use serde::Deserialize;
-use sqlx::{Row, SqlitePool};
+use sqlx::{AssertSqlSafe, Row, SqlitePool, sqlite::SqliteRow};
 use uuid::Uuid;
 
 use crate::{
@@ -11,22 +12,39 @@ use crate::{
     },
     error::AppError,
     state::AppState,
+    util::time::now_text,
 };
 
+/// Playable media as seen by the player and stream routes.
 #[derive(Clone, Debug)]
 pub struct MediaRecord {
     pub id: String,
     pub account_id: String,
     pub original_object_key: Option<String>,
-    pub source_filename: String,
     pub source_mime_type: Option<String>,
-    pub source_size_bytes: i64,
-    pub storage_bytes: i64,
+    pub poster_object_key: Option<String>,
     pub title: String,
     pub description: String,
     pub visibility: String,
     pub status: String,
+    pub duration_ms: Option<i64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub ads_enabled: bool,
 }
+
+impl MediaRecord {
+    #[must_use]
+    pub fn is_private(&self) -> bool {
+        self.visibility == Visibility::Private.as_str()
+    }
+}
+
+const SELECT_MEDIA: &str = "SELECT id, source_filename, source_mime_type, source_size_bytes, \
+        storage_bytes, sha256, title, description, visibility, status, ads_enabled, duration_ms, \
+        width, height, video_codec, audio_codec, error_message, poster_object_key, created_at, \
+        updated_at, published_at \
+     FROM media_files";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,12 +52,13 @@ pub struct UpdateMedia {
     pub title: Option<String>,
     pub description: Option<String>,
     pub visibility: Option<Visibility>,
+    pub ads_enabled: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
 pub struct ListMediaFilter {
-    pub status: Option<String>,
-    pub visibility: Option<String>,
+    pub status: Option<MediaStatus>,
+    pub visibility: Option<Visibility>,
     pub search: Option<String>,
     pub page: u32,
     pub page_size: u32,
@@ -53,21 +72,46 @@ pub async fn get_owned(
     authenticated: &AuthenticatedAccount,
     media_id: &str,
 ) -> Result<Media, AppError> {
-    let record = owned_record(&state.pool, &authenticated.account_id, media_id).await?;
-    hydrate_media(state, record).await
+    let row = sqlx::query(AssertSqlSafe(format!(
+        "{SELECT_MEDIA} WHERE id = ? AND account_id = ? AND deleted_at IS NULL"
+    )))
+    .bind(media_id)
+    .bind(&authenticated.account_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(not_found)?;
+    let mut items = with_variants(state, &[row]).await?;
+    items.pop().ok_or_else(not_found)
 }
 
+/// Loads media for playback. Media of suspended accounts is unavailable.
 pub async fn get_record(state: &AppState, media_id: &str) -> Result<MediaRecord, AppError> {
     let row = sqlx::query(
-        "SELECT id, account_id, original_object_key, source_filename, source_mime_type, \
-                source_size_bytes, storage_bytes, title, description, visibility, status \
-         FROM media_files WHERE id = ? AND deleted_at IS NULL",
+        "SELECT media.id, media.account_id, media.original_object_key, media.source_mime_type, \
+                media.poster_object_key, media.title, media.description, media.visibility, \
+                media.status, media.duration_ms, media.width, media.height, media.ads_enabled \
+         FROM media_files AS media JOIN accounts ON accounts.id = media.account_id \
+         WHERE media.id = ? AND media.deleted_at IS NULL AND accounts.status = 'active'",
     )
     .bind(media_id)
     .fetch_optional(&state.pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("media not found".to_owned()))?;
-    Ok(record_from_row(&row))
+    .ok_or_else(not_found)?;
+    Ok(MediaRecord {
+        id: row.get("id"),
+        account_id: row.get("account_id"),
+        original_object_key: row.get("original_object_key"),
+        source_mime_type: row.get("source_mime_type"),
+        poster_object_key: row.get("poster_object_key"),
+        title: row.get("title"),
+        description: row.get("description"),
+        visibility: row.get("visibility"),
+        status: row.get("status"),
+        duration_ms: row.get("duration_ms"),
+        width: row.get("width"),
+        height: row.get("height"),
+        ads_enabled: row.get("ads_enabled"),
+    })
 }
 
 pub async fn list(
@@ -87,39 +131,34 @@ pub async fn list(
            AND (? IS NULL OR title LIKE ? ESCAPE '\\')",
     )
     .bind(&authenticated.account_id)
-    .bind(filter.status.as_deref())
-    .bind(filter.status.as_deref())
-    .bind(filter.visibility.as_deref())
-    .bind(filter.visibility.as_deref())
+    .bind(filter.status.map(MediaStatus::as_str))
+    .bind(filter.status.map(MediaStatus::as_str))
+    .bind(filter.visibility.map(Visibility::as_str))
+    .bind(filter.visibility.map(Visibility::as_str))
     .bind(search.as_deref())
     .bind(search.as_deref())
     .fetch_one(&state.pool)
     .await?;
-    let rows = sqlx::query(
-        "SELECT id, account_id, original_object_key, source_filename, source_mime_type, \
-                source_size_bytes, storage_bytes, title, description, visibility, status \
-         FROM media_files \
+    let rows = sqlx::query(AssertSqlSafe(format!(
+        "{SELECT_MEDIA} \
          WHERE account_id = ? AND deleted_at IS NULL \
            AND (? IS NULL OR status = ?) \
            AND (? IS NULL OR visibility = ?) \
            AND (? IS NULL OR title LIKE ? ESCAPE '\\') \
-         ORDER BY created_at DESC LIMIT ? OFFSET ?",
-    )
+         ORDER BY created_at DESC, id LIMIT ? OFFSET ?"
+    )))
     .bind(&authenticated.account_id)
-    .bind(filter.status.as_deref())
-    .bind(filter.status.as_deref())
-    .bind(filter.visibility.as_deref())
-    .bind(filter.visibility.as_deref())
+    .bind(filter.status.map(MediaStatus::as_str))
+    .bind(filter.status.map(MediaStatus::as_str))
+    .bind(filter.visibility.map(Visibility::as_str))
+    .bind(filter.visibility.map(Visibility::as_str))
     .bind(search.as_deref())
     .bind(search.as_deref())
     .bind(i64::from(filter.page_size))
     .bind(filter.offset)
     .fetch_all(&state.pool)
     .await?;
-    let mut items = Vec::with_capacity(rows.len());
-    for row in rows {
-        items.push(hydrate_media(state, record_from_row(&row)).await?);
-    }
+    let items = with_variants(state, &rows).await?;
     Ok(Page::new(items, filter.page, filter.page_size, total))
 }
 
@@ -129,7 +168,11 @@ pub async fn update(
     media_id: &str,
     request: UpdateMedia,
 ) -> Result<Media, AppError> {
-    if request.title.is_none() && request.description.is_none() && request.visibility.is_none() {
+    if request.title.is_none()
+        && request.description.is_none()
+        && request.visibility.is_none()
+        && request.ads_enabled.is_none()
+    {
         return Err(AppError::BadRequest(
             "at least one field must be provided".to_owned(),
         ));
@@ -161,19 +204,21 @@ pub async fn update(
             title = COALESCE(?, title), \
             description = COALESCE(?, description), \
             visibility = COALESCE(?, visibility), \
+            ads_enabled = COALESCE(?, ads_enabled), \
             updated_at = ? \
          WHERE id = ? AND account_id = ? AND deleted_at IS NULL",
     )
     .bind(title)
     .bind(request.description.as_deref())
     .bind(request.visibility.map(Visibility::as_str))
-    .bind(now())
+    .bind(request.ads_enabled)
+    .bind(now_text())
     .bind(media_id)
     .bind(&authenticated.account_id)
     .execute(&state.pool)
     .await?;
     if result.rows_affected() == 0 {
-        return Err(AppError::NotFound("media not found".to_owned()));
+        return Err(not_found());
     }
     get_owned(state, authenticated, media_id).await
 }
@@ -189,21 +234,21 @@ pub async fn delete(
          WHERE id = ? AND account_id = ? AND deleted_at IS NULL",
     )
     .bind(MediaStatus::Deleting.as_str())
-    .bind(now())
-    .bind(now())
+    .bind(now_text())
+    .bind(now_text())
     .bind(media_id)
     .bind(&authenticated.account_id)
     .execute(&mut *transaction)
     .await?;
     if updated.rows_affected() == 0 {
-        return Err(AppError::NotFound("media not found".to_owned()));
+        return Err(not_found());
     }
     sqlx::query(
         "UPDATE media_jobs SET status = ?, locked_at = NULL, locked_by = NULL, updated_at = ? \
          WHERE media_id = ? AND kind != ? AND status = ?",
     )
     .bind(JobStatus::Cancelled.as_str())
-    .bind(now())
+    .bind(now_text())
     .bind(media_id)
     .bind(JobKind::Delete.as_str())
     .bind(JobStatus::Queued.as_str())
@@ -222,46 +267,45 @@ pub async fn delete(
     Ok(())
 }
 
+/// Queues failed media again.
 pub async fn retry(
     state: &AppState,
     authenticated: &AuthenticatedAccount,
     media_id: &str,
 ) -> Result<(), AppError> {
-    let record = owned_record(&state.pool, &authenticated.account_id, media_id).await?;
-    if record.status != MediaStatus::Failed.as_str() {
+    // The write lock makes concurrent retries see each other's status change.
+    let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let row = sqlx::query(
+        "SELECT status, original_object_key, source_url FROM media_files \
+         WHERE id = ? AND account_id = ? AND deleted_at IS NULL",
+    )
+    .bind(media_id)
+    .bind(&authenticated.account_id)
+    .fetch_optional(&mut *transaction)
+    .await?
+    .ok_or_else(not_found)?;
+    if row.get::<String, _>("status") != MediaStatus::Failed.as_str() {
         return Err(AppError::Conflict(
             "only failed media can be retried".to_owned(),
         ));
     }
-    let kind = if record.original_object_key.is_some() {
-        JobKind::Transcode
+    let (kind, status, payload) = if row
+        .get::<Option<String>, _>("original_object_key")
+        .is_some()
+    {
+        (JobKind::Transcode, MediaStatus::Queued, "{}".to_owned())
     } else {
-        JobKind::RemoteImport
+        let source_url = row
+            .get::<Option<String>, _>("source_url")
+            .ok_or_else(|| AppError::Conflict("the source of this media is gone".to_owned()))?;
+        let payload = serde_json::json!({ "url": source_url }).to_string();
+        (JobKind::RemoteImport, MediaStatus::Importing, payload)
     };
-    let payload = if kind == JobKind::RemoteImport {
-        let source_url: Option<String> =
-            sqlx::query_scalar("SELECT source_url FROM media_files WHERE id = ?")
-                .bind(media_id)
-                .fetch_one(&state.pool)
-                .await?;
-        let source_url = source_url.ok_or_else(|| {
-            AppError::Conflict("failed remote import has no source URL".to_owned())
-        })?;
-        serde_json::to_string(&serde_json::json!({ "url": source_url }))
-            .map_err(AppError::internal)?
-    } else {
-        "{}".to_owned()
-    };
-    let mut transaction = state.pool.begin().await?;
     sqlx::query(
         "UPDATE media_files SET status = ?, error_message = NULL, updated_at = ? WHERE id = ?",
     )
-    .bind(if kind == JobKind::RemoteImport {
-        MediaStatus::Importing.as_str()
-    } else {
-        MediaStatus::Queued.as_str()
-    })
-    .bind(now())
+    .bind(status.as_str())
+    .bind(now_text())
     .bind(media_id)
     .execute(&mut *transaction)
     .await?;
@@ -283,7 +327,7 @@ pub async fn jobs(
     authenticated: &AuthenticatedAccount,
     media_id: &str,
 ) -> Result<Vec<MediaJob>, AppError> {
-    owned_record(&state.pool, &authenticated.account_id, media_id).await?;
+    assert_account_owns_media(&state.pool, &authenticated.account_id, media_id).await?;
     let rows = sqlx::query(
         "SELECT id, kind, status, attempts, maximum_attempts, run_after, error_message, created_at, updated_at \
          FROM media_jobs WHERE media_id = ? ORDER BY created_at DESC",
@@ -322,7 +366,7 @@ pub async fn assert_account_owns_media(
     if exists.is_some() {
         Ok(())
     } else {
-        Err(AppError::NotFound("media not found".to_owned()))
+        Err(not_found())
     }
 }
 
@@ -334,7 +378,7 @@ pub async fn insert_job(
     maximum_attempts: i64,
 ) -> Result<String, AppError> {
     let id = Uuid::new_v4().to_string();
-    let timestamp = now();
+    let timestamp = now_text();
     sqlx::query(
         "INSERT INTO media_jobs \
          (id, media_id, kind, status, payload_json, maximum_attempts, run_after, created_at, updated_at) \
@@ -354,96 +398,80 @@ pub async fn insert_job(
     Ok(id)
 }
 
-async fn owned_record(
-    pool: &SqlitePool,
-    account_id: &str,
-    media_id: &str,
-) -> Result<MediaRecord, AppError> {
-    let row = sqlx::query(
-        "SELECT id, account_id, original_object_key, source_filename, source_mime_type, \
-                source_size_bytes, storage_bytes, title, description, visibility, status \
-         FROM media_files WHERE id = ? AND account_id = ? AND deleted_at IS NULL",
-    )
-    .bind(media_id)
-    .bind(account_id)
-    .fetch_optional(pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("media not found".to_owned()))?;
-    Ok(record_from_row(&row))
-}
-
-fn record_from_row(row: &sqlx::sqlite::SqliteRow) -> MediaRecord {
-    MediaRecord {
-        id: row.get("id"),
-        account_id: row.get("account_id"),
-        original_object_key: row.get("original_object_key"),
-        source_filename: row.get("source_filename"),
-        source_mime_type: row.get("source_mime_type"),
-        source_size_bytes: row.get("source_size_bytes"),
-        storage_bytes: row.get("storage_bytes"),
-        title: row.get("title"),
-        description: row.get("description"),
-        visibility: row.get("visibility"),
-        status: row.get("status"),
-    }
-}
-
-async fn hydrate_media(state: &AppState, record: MediaRecord) -> Result<Media, AppError> {
-    let row = sqlx::query(
-        "SELECT sha256, duration_ms, width, height, video_codec, audio_codec, error_message, \
-                created_at, updated_at, published_at \
-         FROM media_files WHERE id = ?",
-    )
-    .bind(&record.id)
-    .fetch_one(&state.pool)
-    .await?;
+/// Builds API representations, loading the renditions of all rows at once.
+async fn with_variants(state: &AppState, rows: &[SqliteRow]) -> Result<Vec<Media>, AppError> {
+    let ids = rows
+        .iter()
+        .map(|row| row.get::<String, _>("id"))
+        .collect::<Vec<_>>();
     let variant_rows = sqlx::query(
-        "SELECT name, width, height, bandwidth_bps, codecs \
-         FROM media_variants WHERE media_id = ? ORDER BY height ASC",
+        "SELECT media_id, name, width, height, bandwidth_bps, codecs FROM media_variants \
+         WHERE media_id IN (SELECT value FROM json_each(?)) ORDER BY height ASC, width ASC",
     )
-    .bind(&record.id)
+    .bind(serde_json::to_string(&ids).map_err(AppError::internal)?)
     .fetch_all(&state.pool)
     .await?;
-    Ok(Media {
-        id: record.id,
-        source_filename: record.source_filename,
-        source_mime_type: record.source_mime_type,
-        source_size_bytes: record.source_size_bytes,
-        storage_bytes: record.storage_bytes,
-        sha256: row.get("sha256"),
-        title: record.title,
-        description: record.description,
-        visibility: record.visibility,
-        status: record.status,
-        duration_ms: row.get("duration_ms"),
-        width: row.get("width"),
-        height: row.get("height"),
-        video_codec: row.get("video_codec"),
-        audio_codec: row.get("audio_codec"),
-        error_message: row.get("error_message"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
-        published_at: row.get("published_at"),
-        variants: variant_rows
-            .into_iter()
-            .map(|variant| MediaVariant {
-                name: variant.get("name"),
-                width: variant.get("width"),
-                height: variant.get("height"),
-                bandwidth_bps: variant.get("bandwidth_bps"),
-                codecs: variant.get("codecs"),
-            })
-            .collect(),
-    })
+    let mut variants = HashMap::<String, Vec<MediaVariant>>::new();
+    for row in variant_rows {
+        variants
+            .entry(row.get("media_id"))
+            .or_default()
+            .push(MediaVariant {
+                name: row.get("name"),
+                width: row.get("width"),
+                height: row.get("height"),
+                bandwidth_bps: row.get("bandwidth_bps"),
+                codecs: row.get("codecs"),
+            });
+    }
+    let base = &state.config.server.public_base_url;
+    let routes = &state.config.routes;
+    Ok(rows
+        .iter()
+        .zip(ids)
+        .map(|(row, id)| {
+            let visibility: String = row.get("visibility");
+            let embeddable =
+                state.config.embed.enabled && visibility != Visibility::Private.as_str();
+            Media {
+                source_filename: row.get("source_filename"),
+                source_mime_type: row.get("source_mime_type"),
+                source_size_bytes: row.get("source_size_bytes"),
+                storage_bytes: row.get("storage_bytes"),
+                sha256: row.get("sha256"),
+                title: row.get("title"),
+                description: row.get("description"),
+                visibility,
+                status: row.get("status"),
+                ads_enabled: row.get("ads_enabled"),
+                duration_ms: row.get("duration_ms"),
+                width: row.get("width"),
+                height: row.get("height"),
+                video_codec: row.get("video_codec"),
+                audio_codec: row.get("audio_codec"),
+                error_message: row.get("error_message"),
+                poster_url: row
+                    .get::<Option<String>, _>("poster_object_key")
+                    .map(|_| format!("{base}{}/media/{id}/poster", routes.api)),
+                watch_url: format!("{base}{}/{id}", routes.watch),
+                embed_url: embeddable.then(|| format!("{base}{}/{id}", routes.embed)),
+                created_at: row.get("created_at"),
+                updated_at: row.get("updated_at"),
+                published_at: row.get("published_at"),
+                variants: variants.remove(&id).unwrap_or_default(),
+                id,
+            }
+        })
+        .collect())
 }
 
-fn escape_like_pattern(value: &str) -> String {
+fn not_found() -> AppError {
+    AppError::NotFound("media not found".to_owned())
+}
+
+pub fn escape_like_pattern(value: &str) -> String {
     value
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
-}
-
-fn now() -> String {
-    Utc::now().to_rfc3339()
 }

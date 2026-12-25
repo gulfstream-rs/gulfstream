@@ -30,7 +30,12 @@ async fn migrations_create_the_expected_core_tables() -> anyhow::Result<()> {
         "daily_viewers",
         "daily_stats",
         "daily_qualified_viewers",
-        "daily_country_stats",
+        "daily_breakdown_stats",
+        "ad_campaigns",
+        "ad_impressions",
+        "daily_ad_stats",
+        "account_adjustments",
+        "payouts",
     ] {
         assert!(names.contains(expected), "missing table {expected}");
     }

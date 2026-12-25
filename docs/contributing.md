@@ -1,18 +1,17 @@
 # Contributing
 
-Repository: [github.com/gulfstream-rs/gulfstream](https://github.com/gulfstream-rs/gulfstream)
-
-Read the repository-level [CONTRIBUTING.md](https://github.com/gulfstream-rs/gulfstream/blob/main/CONTRIBUTING.md) before opening a change.
-
-Run the complete gate:
+Thank you for improving Gulfstream. Start with [CONTRIBUTING.md](https://github.com/gulfstream-rs/gulfstream/blob/main/CONTRIBUTING.md) in the repository.
 
 ```bash
 make verify
 ```
 
-It covers formatting, all-target checks, Clippy with warnings denied, tests, Rustdoc with warnings denied, release compilation, crates.io dry-run packaging, web-asset validation, and the VitePress production build.
+runs everything the pull request will be checked for: formatting, lints, tests, the web interface, packaging and this documentation.
 
-Keep API and configuration changes synchronized across Rust types, validation, the example TOML, OpenAPI, browser runtime configuration, response examples, and documentation. Do not introduce in-memory substitutes for durable state, ignored errors, undocumented operational constants, or independent browser-only behavior.
+To test a running server from outside, use the smoke test. It registers an account, uploads a video, plays it, reads the statistics and cleans up:
 
+```bash
+node scripts/smoke-test.mjs http://localhost:8080 video.mp4
+```
 
-Release maintainers must follow the [release guide](guide/releasing.md), including the crates.io trusted-publisher setup and immutable-tag policy.
+When you change the API or a setting, change these together: the code with its validation, `openapi.yaml`, `config/gulfstream.example.toml` and the matching page here.

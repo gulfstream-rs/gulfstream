@@ -1,14 +1,15 @@
-use std::{
-    env,
-    ffi::OsStr,
-    path::{Path, PathBuf},
-};
+use std::{env, path::Path};
 
 use anyhow::{Context, bail};
 
 use super::Config;
 
 impl Config {
+    /// Loads, interpolates and validates a configuration file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file is unreadable, incomplete or invalid.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let raw = std::fs::read_to_string(path)
             .with_context(|| format!("read configuration file {}", path.display()))?;
@@ -37,32 +38,6 @@ impl Config {
     }
 }
 
-pub fn configured_path() -> anyhow::Result<PathBuf> {
-    let mut arguments = env::args_os().skip(1);
-    let mut command_line_path = None;
-    while let Some(argument) = arguments.next() {
-        if argument.as_os_str() == OsStr::new("--config") {
-            if command_line_path.is_some() {
-                bail!("--config may only be specified once");
-            }
-            command_line_path = Some(
-                arguments
-                    .next()
-                    .map(PathBuf::from)
-                    .context("--config requires a path")?,
-            );
-        } else {
-            bail!(
-                "unsupported command-line argument: {}",
-                PathBuf::from(argument).display()
-            );
-        }
-    }
-    command_line_path
-        .or_else(|| env::var_os("GULFSTREAM_CONFIG").map(PathBuf::from))
-        .context("configuration path is required via --config or GULFSTREAM_CONFIG")
-}
-
 fn interpolate_environment(input: &str) -> anyhow::Result<String> {
     let mut output = String::with_capacity(input.len());
     let mut cursor = 0;
@@ -70,6 +45,13 @@ fn interpolate_environment(input: &str) -> anyhow::Result<String> {
     let mut escaped = false;
     while cursor < input.len() {
         let remainder = &input[cursor..];
+        if !in_basic_string && remainder.starts_with('#') {
+            // Comments may contain quotes and placeholders.
+            let end = remainder.find('\n').unwrap_or(remainder.len());
+            output.push_str(&remainder[..end]);
+            cursor += end;
+            continue;
+        }
         if remainder.starts_with("${") {
             if !in_basic_string {
                 bail!("environment placeholders must appear inside TOML basic strings");
@@ -126,4 +108,22 @@ fn escape_toml_string_content(value: &str) -> String {
         }
     }
     escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::interpolate_environment;
+
+    #[test]
+    fn comments_are_not_interpolated() {
+        let input = "# an \"odd quote and ${NOT_SET}\nvalue = \"# kept\"\n";
+        assert_eq!(interpolate_environment(input).expect("valid"), input);
+    }
+
+    #[test]
+    fn missing_variables_are_reported() {
+        let error = interpolate_environment("a = \"${GULFSTREAM_TEST_UNSET_VARIABLE}\"")
+            .expect_err("unset variable");
+        assert!(error.to_string().contains("GULFSTREAM_TEST_UNSET_VARIABLE"));
+    }
 }

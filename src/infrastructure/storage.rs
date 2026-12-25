@@ -7,6 +7,9 @@ use anyhow::{Context, bail};
 
 use crate::config::StorageConfig;
 
+/// Names of working files, all created below the temporary root.
+const TEMPORARY_PREFIXES: [&str; 4] = ["upload-", "remote-", "stream-", ".probe-"];
+
 #[derive(Clone, Debug)]
 pub struct Storage {
     config: Arc<StorageConfig>,
@@ -22,9 +25,43 @@ impl Storage {
             .with_context(|| {
                 format!("create temporary root {}", config.temporary_root.display())
             })?;
+        ensure_same_filesystem(&config).await?;
         Ok(Self {
             config: Arc::new(config),
         })
+    }
+
+    /// Whether both storage roots accept writes.
+    pub async fn check_writable(&self) -> std::io::Result<()> {
+        for root in [&self.config.root, &self.config.temporary_root] {
+            let probe = root.join(format!(".probe-{}", uuid::Uuid::new_v4()));
+            tokio::fs::write(&probe, b"").await?;
+            tokio::fs::remove_file(&probe).await?;
+        }
+        Ok(())
+    }
+
+    /// Removes working files left behind by a previous process.
+    pub async fn remove_stale_temporary_files(&self) -> anyhow::Result<usize> {
+        let mut removed = 0;
+        let mut entries = tokio::fs::read_dir(&self.config.temporary_root).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !TEMPORARY_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            {
+                continue;
+            }
+            if entry.file_type().await?.is_dir() {
+                tokio::fs::remove_dir_all(entry.path()).await?;
+            } else {
+                tokio::fs::remove_file(entry.path()).await?;
+            }
+            removed += 1;
+        }
+        Ok(removed)
     }
 
     #[must_use]
@@ -86,6 +123,30 @@ impl Storage {
         tokio::fs::rename(source, destination).await?;
         Ok(())
     }
+}
+
+/// Finished files are published by renaming them, which is atomic only within
+/// one filesystem.
+async fn ensure_same_filesystem(config: &StorageConfig) -> anyhow::Result<()> {
+    let name = format!(".probe-{}", uuid::Uuid::new_v4());
+    let source = config.temporary_root.join(&name);
+    let destination = config.root.join(&name);
+    tokio::fs::write(&source, b"")
+        .await
+        .with_context(|| format!("write to {}", config.temporary_root.display()))?;
+    if let Err(error) = tokio::fs::rename(&source, &destination).await {
+        let _ = tokio::fs::remove_file(&source).await;
+        return Err(error).with_context(|| {
+            format!(
+                "move a file from {} to {}; storage.temporary_root and storage.root must be on \
+                 the same filesystem",
+                config.temporary_root.display(),
+                config.root.display()
+            )
+        });
+    }
+    tokio::fs::remove_file(&destination).await?;
+    Ok(())
 }
 
 pub async fn directory_size(path: &Path) -> anyhow::Result<u64> {

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 300" role="img" aria-labelledby="t d">
+<title id="t">How ad revenue is shared</title>
+<desc id="d">Every 100 dollars paid by advertisers are split, for example 55 for the publisher and 45 for the server owner. The publisher share is held, becomes available and is paid out.</desc>
+<style>
+  svg { --card: #fff; --panel: #f6f8f8; --line: #d5dfde; --text: #10201f; --muted: #51635f; --teal: #0b7d88; --coral: #ff6a4d; --amber: #ffb02e; --mint: #12b5b0; }
+  @media (prefers-color-scheme: dark) { svg { --card: #131c20; --panel: #0b1215; --line: #2b3a40; --text: #e8f0f0; --muted: #9aacae; --teal: #2fd0c8; } }
+  text { font: 500 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: var(--text); }
+  .b { font-weight: 700; } .m { fill: var(--muted); font-size: 13px; } .c { text-anchor: middle; } .e { text-anchor: end; } .w { fill: #fff; }
+  .panel { fill: var(--panel); } .card { fill: var(--card); stroke: var(--line); }
+  .icon { fill: none; stroke: var(--teal); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .track { fill: none; stroke: var(--line); stroke-width: 2; }
+  .flow { fill: none; stroke-width: 7; stroke-linecap: round; stroke-dasharray: 0.1 26; animation: flow 1.3s linear infinite; }
+  @keyframes flow { to { stroke-dashoffset: -26.1; } }
+
+  .a, .o { transform-box: fill-box; animation: 8s ease-in-out infinite both; }
+  .a { transform-origin: left; animation-name: grow; } .o { transform-origin: right; animation-name: grow; }
+  @keyframes grow { 0% { transform: scaleX(0); } 22%, 100% { transform: scaleX(1); } }
+  .t { animation: show 8s linear infinite both; } @keyframes show { 0%, 18% { opacity: 0; } 25%, 100% { opacity: 1; } }
+  .n1, .n2, .n3, .n4 { transform-box: fill-box; transform-origin: center; animation: pop 8s ease-in-out infinite; }
+  .n1 { animation-delay: 2s; } .n2 { animation-delay: 3.2s; } .n3 { animation-delay: 4.4s; } .n4 { animation-delay: 5.6s; }
+  @keyframes pop { 0%, 14%, 100% { transform: none; } 6% { transform: scale(1.14); } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+<rect class="panel" width="760" height="300" rx="20"/>
+<text class="b" x="36" y="46">Advertisers pay $100</text><text class="m e" x="724" y="46">the share is set per server or per account</text>
+<rect x="36" y="62" width="688" height="54" rx="14" fill="var(--line)"/>
+<rect class="a" x="36" y="62" width="376" height="54" rx="14" fill="#0b7d88"/><rect class="o" x="418" y="62" width="306" height="54" rx="14" fill="#ffb02e"/>
+<g class="t"><text class="b w" x="56" y="95">Publisher $55</text><text class="b e" x="704" y="95" style="fill:#10201f">Server owner $45</text></g>
+<path class="track" d="M120 196H640"/><path class="flow" stroke="var(--teal)" d="M120 196H640"/>
+<g class="n1"><circle class="card" cx="120" cy="196" r="30"/><g transform="translate(108 184)" class="icon"><path d="M1 12s4-7.5 11-7.500S23 12 23 12s-4 7.5-11 7.500S1 12 1 12z"/><circle cx="12" cy="12" r="3.5"/></g></g><text class="b c" x="120" y="252">Ad seen</text><text class="m c" x="120" y="271">billed when viewable</text>
+<g class="n2"><circle class="card" cx="293" cy="196" r="30"/><g transform="translate(281 184)" class="icon"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 3"/></g></g><text class="b c" x="293" y="252">On hold</text><text class="m c" x="293" y="271">invalid traffic removed</text>
+<g class="n3"><circle class="card" cx="467" cy="196" r="30"/><g transform="translate(455 184)" class="icon"><path d="m4 13 5.5 5.500L20 6"/></g></g><text class="b c" x="467" y="252">Available</text><text class="m c" x="467" y="271">from the minimum</text>
+<g class="n4"><circle class="card" cx="640" cy="196" r="30"/><g transform="translate(628 184)" class="icon"><rect x="1" y="5" width="22" height="15" rx="3"/><path d="M1 10h22"/></g></g><text class="b c" x="640" y="252">Paid out</text><text class="m c" x="640" y="271">you confirm the transfer</text>
+</svg>

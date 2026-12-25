@@ -1,15 +1,22 @@
 pub mod accounts;
+pub mod admin;
+pub mod ads;
 pub mod analytics;
 pub(crate) mod client;
 pub mod dashboard;
+pub(crate) mod extract;
 pub mod health;
 pub mod jobs;
 pub mod media;
+pub(crate) mod middleware;
+pub mod monetization;
 pub mod openapi;
 pub(crate) mod pagination;
 pub mod playback;
 pub mod router;
 pub mod sessions;
 pub(crate) mod template;
+#[cfg(test)]
+mod tests;
 pub mod uploads;
 pub mod web;

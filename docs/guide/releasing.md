@@ -38,8 +38,8 @@ cargo publish --dry-run
 6. Tag the exact release commit using the package version:
 
 ```bash
-git tag v5.0.0 -m "Gulfstream 5.0.0"
-git push origin v5.0.0
+git tag v6.0.0 -m "Gulfstream 6.0.0"
+git push origin v6.0.0
 ```
 
 7. Create a GitHub release for the same tag.

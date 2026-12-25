@@ -6,11 +6,14 @@ mod range;
 mod stream;
 mod watch;
 
+use axum::http::HeaderMap;
+
 use crate::{application::media::MediaRecord, error::AppError, state::AppState};
 
-pub use assets::{master_playlist, source, variant_asset};
+pub(super) use assets::serve_poster;
+pub use assets::{master_playlist, poster, source, variant_asset};
 pub use oembed::oembed;
-pub use watch::{embed, playback_event, watch};
+pub use watch::{PLAYER_MARKERS, embed, playback_event, watch};
 
 fn ensure_ready(record: &MediaRecord) -> Result<(), AppError> {
     if record.status == "ready" {
@@ -24,4 +27,13 @@ fn ensure_ready(record: &MediaRecord) -> Result<(), AppError> {
 /// when no HLS renditions exist, because it is then the only playable file.
 fn original_exposed(state: &AppState, hls_available: bool) -> bool {
     !hls_available || state.config.protection.expose_original_with_hls
+}
+
+/// Whether the request carries credentials of the media owner.
+async fn is_owner(state: &AppState, record: &MediaRecord, headers: &HeaderMap) -> bool {
+    state
+        .auth
+        .authenticate(headers)
+        .await
+        .is_ok_and(|authenticated| authenticated.account_id == record.account_id)
 }

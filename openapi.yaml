@@ -2,17 +2,21 @@ openapi: 3.1.0
 info:
   title: Gulfstream API
   version: {{PACKAGE_VERSION_JSON}}
-  summary: Configurable video ingestion, adaptive streaming, account management, and analytics.
-  description: |
-    Gulfstream accepts direct uploads and protected remote imports, processes media into configurable
-    adaptive HLS renditions, serves playback, and records real playback and delivery analytics.
+  summary: 'Self-hosted video: upload, process, stream, measure and monetize.'
+  description: |-
+    **Authentication.** Send an API key as `Authorization: Bearer <key>`. The web interface uses an
+    HttpOnly session cookie instead; changes made with it also need the CSRF header.
 
-    API clients authenticate with a bearer API key. The bundled web interface uses an HttpOnly browser
-    session cookie. State-changing browser-session requests must also include the CSRF header returned by
-    the login or current-session response.
-  license:
-    name: MIT
-    identifier: MIT
+    **Errors.** Every error has the same shape: `{"error": {"code", "message", "request_id"}}`.
+    Programs should branch on `code`. The identifier also arrives in `X-Request-Id`; you may choose it
+    by sending that header yourself.
+
+    **Retries.** `429` and `503` carry `Retry-After`. Reads, `PUT`, `PATCH` and `DELETE` are safe to
+    repeat, and creating media is with an `Idempotency-Key`.
+
+    **Values.** Times are RFC 3339 in UTC, reporting days are UTC days, sizes are bytes, and money is an
+    integer of millionths of the program currency (`1000000` = 1.00).
+  license: {name: MIT, identifier: MIT}
   contact:
     url: {{REPOSITORY_URL_JSON}}
 externalDocs:
@@ -21,158 +25,194 @@ externalDocs:
 servers:
   - url: {{PUBLIC_BASE_URL_JSON}}
 tags:
-  - name: Health
-  - name: Documentation
-  - name: Accounts
-  - name: Authentication
-  - name: Dashboard
-  - name: Media
-  - name: Processing
-  - name: Analytics
-  - name: Playback
+  - {name: Authentication, description: Browser sessions.}
+  - {name: Accounts, description: Your profile and API keys.}
+  - {name: Dashboard, description: Account summary.}
+  - {name: Media, description: 'Uploads, imports and metadata.'}
+  - {name: Processing, description: Transcoding jobs.}
+  - {name: Analytics, description: Views and audience.}
+  - {name: Monetization, description: Earnings and payouts of a publisher.}
+  - {name: Administration, description: 'Accounts, campaigns and payouts; administrators only.'}
+  - {name: Playback, description: 'Player, streams and embedding.'}
+  - {name: Health, description: Probes for orchestrators.}
+  - {name: Documentation, description: This document.}
 paths:
-  '{{HEALTH_LIVE_ROUTE}}':
+  {{HEALTH_LIVE_ROUTE}}:
     get:
       tags: [Health]
       operationId: liveHealth
+      security: []
       summary: Check whether the process is running
       responses:
         '200':
-          description: Process is live.
+          description: The process is running.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Health'}
+              schema: {$ref: '#/components/schemas/Liveness'}
               example: {status: ok}
-  '{{HEALTH_READY_ROUTE}}':
+  {{HEALTH_READY_ROUTE}}:
     get:
       tags: [Health]
       operationId: readyHealth
-      summary: Check database, storage, and media-tool readiness
+      security: []
+      summary: Check the database, storage and media tools
+      description: Not subject to load shedding, so an orchestrator can tell a busy server from a broken one.
       responses:
         '200':
-          description: Dependencies are ready.
+          description: Every dependency works.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Health'}
-              example: {status: ready}
-        '500': {$ref: '#/components/responses/InternalError'}
-  '{{OPENAPI_ROUTE}}':
+              schema: {$ref: '#/components/schemas/Readiness'}
+              example:
+                status: ready
+                checks: {database: ok, storage: ok, transcoder: ok}
+        '503':
+          description: At least one check failed. Details are in the server log.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Readiness'}
+              example:
+                status: unavailable
+                checks: {database: ok, storage: ok, transcoder: failed}
+  {{OPENAPI_ROUTE}}:
     get:
       tags: [Documentation]
       operationId: getOpenApi
-      summary: Download the runtime-resolved OpenAPI document
+      security: []
+      summary: Download this document
       responses:
         '200':
-          description: OpenAPI 3.1 document with configured routes, server URL, and header names.
+          description: OpenAPI 3.1 document with the routes, URLs and header names of this server.
           content:
             application/yaml:
               schema: {type: string}
-  '{{API_ROUTE}}/accounts':
+  {{API_ROUTE}}/accounts:
     post:
       tags: [Accounts]
       operationId: registerAccount
+      security: []
       summary: Create an account
-      description: |
-        Availability is controlled by `registration.mode`. When configured as `admin_token`, send the
-        configured registration token in the header shown below.
+      description: |-
+        Availability depends on `registration.mode`. In `admin_token` mode, send the registration
+        token in the header below.
       parameters:
         - name: {{REGISTRATION_ADMIN_HEADER_JSON}}
           in: header
           required: false
-          schema: {type: string, writeOnly: true}
+          schema: {type: string}
       requestBody:
         required: true
         content:
           application/json:
             schema: {$ref: '#/components/schemas/RegisterAccountRequest'}
-            example:
-              email: developer@example.com
-              display_name: Example Developer
-              password: correct-horse-battery-staple
+            example: {email: publisher@example.com, display_name: Example Publisher, password: correct-horse-battery-staple}
       responses:
         '201':
           description: Account created.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Account'}
-              example: {id: 92442cb8-8ed5-4457-a59e-a6b1a6f91143, email: developer@example.com, display_name: Example Developer, status: active, storage_quota_bytes: 107374182400, storage_used_bytes: 734003200, created_at: '2026-08-06T02:00:00Z', updated_at: '2026-08-06T02:00:00Z'}
+              example: {id: 92442cb8-8ed5-4457-a59e-a6b1a6f91143, email: publisher@example.com, display_name: Example
+                  Publisher, role: member, status: active, monetization_status: approved, storage_quota_bytes: 107374182400,
+                storage_used_bytes: 734003200, created_at: '2026-12-01T09:30:00.000Z', updated_at: '2026-12-01T09:30:00.000Z'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '409': {$ref: '#/components/responses/Conflict'}
-  '{{API_ROUTE}}/auth/login':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/auth/login:
     post:
       tags: [Authentication]
       operationId: login
-      summary: Create a browser session
+      security: []
+      summary: Sign in from a browser
       requestBody:
         required: true
         content:
           application/json:
             schema: {$ref: '#/components/schemas/LoginRequest'}
-            example: {email: developer@example.com, password: correct-horse-battery-staple}
+            example: {email: publisher@example.com, password: correct-horse-battery-staple}
       responses:
         '200':
-          description: Session created. The response also sets the configured HttpOnly session cookie.
+          description: Session created and set as an HttpOnly cookie.
           headers:
             Set-Cookie:
               schema: {type: string}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Session'}
-              example: {account: {id: 92442cb8-8ed5-4457-a59e-a6b1a6f91143, email: developer@example.com, display_name: Example Developer, status: active, storage_quota_bytes: 107374182400, storage_used_bytes: 734003200, created_at: '2026-08-06T02:00:00Z', updated_at: '2026-08-06T02:00:00Z'}, csrf_token: 5ed8485e83fb4c67a7f5fe1f93f52174, expires_at: '2026-08-13T02:00:00Z'}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-  '{{API_ROUTE}}/auth/session':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/auth/session:
     get:
       tags: [Authentication]
       operationId: currentSession
-      summary: Read and refresh the current browser session
-      security: [{cookieAuth: []}]
+      summary: Get the current browser session
+      security:
+        - {cookieAuth: []}
       responses:
         '200':
-          description: Current session and a rotated CSRF token.
+          description: Account and CSRF token of the session. The token stays the same for the whole session.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Session'}
-              example: {account: {id: 92442cb8-8ed5-4457-a59e-a6b1a6f91143, email: developer@example.com, display_name: Example Developer, status: active, storage_quota_bytes: 107374182400, storage_used_bytes: 734003200, created_at: '2026-08-06T02:00:00Z', updated_at: '2026-08-06T02:00:00Z'}, csrf_token: 5ed8485e83fb4c67a7f5fe1f93f52174, expires_at: '2026-08-13T02:00:00Z'}
         '401': {$ref: '#/components/responses/Unauthorized'}
-  '{{API_ROUTE}}/auth/logout':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/auth/logout:
     post:
       tags: [Authentication]
       operationId: logout
-      summary: Revoke the current browser session
-      security: [{cookieAuth: []}]
-      parameters: [{$ref: '#/components/parameters/CsrfHeader'}]
+      summary: End the current browser session
+      security:
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/CsrfHeader'}
       responses:
-        '204': {description: Session revoked and cookie cleared.}
+        '204':
+          description: Session revoked and cookie cleared.
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-  '{{API_ROUTE}}/account':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/account:
     get:
       tags: [Accounts]
       operationId: getAccount
-      summary: Get the authenticated account
-      security: [{bearerAuth: []}, {cookieAuth: []}]
+      summary: Get your account
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
       responses:
         '200':
-          description: Account details and current storage usage.
+          description: Account and storage usage.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Account'}
-              example: {id: 92442cb8-8ed5-4457-a59e-a6b1a6f91143, email: developer@example.com, display_name: Example Developer, status: active, storage_quota_bytes: 107374182400, storage_used_bytes: 734003200, created_at: '2026-08-06T02:00:00Z', updated_at: '2026-08-06T02:00:00Z'}
+              example: {id: 92442cb8-8ed5-4457-a59e-a6b1a6f91143, email: publisher@example.com, display_name: Example
+                  Publisher, role: member, status: active, monetization_status: approved, storage_quota_bytes: 107374182400,
+                storage_used_bytes: 734003200, created_at: '2026-12-01T09:30:00.000Z', updated_at: '2026-12-01T09:30:00.000Z'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
     patch:
       tags: [Accounts]
       operationId: updateAccount
-      summary: Update the authenticated account
-      security: [{bearerAuth: []}, {cookieAuth: []}]
-      parameters: [{$ref: '#/components/parameters/CsrfHeader'}]
+      summary: Update your account
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/CsrfHeader'}
       requestBody:
         required: true
         content:
           application/json:
             schema: {$ref: '#/components/schemas/UpdateAccountRequest'}
-            example: {display_name: Gulfstream Operator}
+            example: {display_name: New name}
       responses:
         '200':
           description: Updated account.
@@ -182,34 +222,59 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-  '{{API_ROUTE}}/account/api-keys':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/account/password:
+    put:
+      tags: [Accounts]
+      operationId: changePassword
+      summary: Change your password
+      description: Only available in a browser session.
+      security:
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/CsrfHeader'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChangePasswordRequest'}
+      responses:
+        '204':
+          description: Password changed. Every other browser session was ended.
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/account/api-keys:
     get:
       tags: [Accounts]
       operationId: listApiKeys
       summary: List API keys
-      security: [{bearerAuth: []}, {cookieAuth: []}]
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
       responses:
         '200':
-          description: API-key metadata. Secret values are never returned.
+          description: Key metadata. Secrets are never returned again.
           content:
             application/json:
               schema:
                 type: array
                 items: {$ref: '#/components/schemas/ApiKeySummary'}
-              example:
-                - id: 2dc8ef73-35af-4fcb-a88d-452fb2aef349
-                  name: automation
-                  created_at: '2026-08-06T02:00:00+00:00'
-                  last_used_at: null
-                  revoked_at: null
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
     post:
       tags: [Accounts]
       operationId: createApiKey
       summary: Create an API key
-      description: The secret is returned exactly once.
-      security: [{bearerAuth: []}, {cookieAuth: []}]
-      parameters: [{$ref: '#/components/parameters/CsrfHeader'}]
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/CsrfHeader'}
       requestBody:
         required: true
         content:
@@ -218,85 +283,98 @@ paths:
             example: {name: automation}
       responses:
         '201':
-          description: API key created.
+          description: The secret is returned exactly once.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/IssuedApiKey'}
-              example:
-                id: 2dc8ef73-35af-4fcb-a88d-452fb2aef349
-                name: automation
-                api_key: gfs_example-secret-returned-once
-                created_at: '2026-08-06T02:00:00+00:00'
+              example: {id: 4d65d154-7674-46c1-b87c-e20f4bda2bb0, name: automation, api_key: gfs_secret-shown-once,
+                created_at: '2026-12-01T09:30:00.000Z'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-  '{{API_ROUTE}}/account/api-keys/{api_key_id}':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/account/api-keys/{api_key_id}:
     delete:
       tags: [Accounts]
       operationId: revokeApiKey
       summary: Revoke an API key
-      security: [{bearerAuth: []}, {cookieAuth: []}]
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
       parameters:
         - {$ref: '#/components/parameters/ApiKeyId'}
         - {$ref: '#/components/parameters/CsrfHeader'}
       responses:
-        '204': {description: API key revoked.}
+        '204':
+          description: Key revoked.
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-  '{{API_ROUTE}}/dashboard':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/dashboard:
     get:
       tags: [Dashboard]
       operationId: getDashboard
-      summary: Get account, media, processing, storage, and analytics totals
-      security: [{bearerAuth: []}, {cookieAuth: []}]
+      summary: Get a summary of your account
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
       responses:
         '200':
-          description: Dashboard snapshot based on persisted data.
+          description: Media, processing, storage and view totals.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Dashboard'}
-              example:
-                account: {id: 92442cb8-8ed5-4457-a59e-a6b1a6f91143, email: developer@example.com, display_name: Example Developer, status: active, storage_quota_bytes: 107374182400, storage_used_bytes: 734003200, created_at: '2026-08-06T02:00:00Z', updated_at: '2026-08-06T02:00:00Z'}
-                media_total: 8
-                media_by_status: [{status: ready, count: 6}, {status: processing, count: 2}]
-                jobs_total: 10
-                jobs_by_status: [{status: succeeded, count: 8}, {status: running, count: 2}]
-                analytics_from: '2026-07-08'
-                analytics_to: '2026-08-06'
-                analytics: {views: 1024, unique_viewers: 741, play_starts: 1002, completed_views: 620, watch_time_ms: 48200000, bytes_served: 95563022336, qualified_views: 512}
         '401': {$ref: '#/components/responses/Unauthorized'}
-  '{{API_ROUTE}}/media':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/media:
     get:
       tags: [Media]
       operationId: listMedia
-      summary: List owned media
-      security: [{bearerAuth: []}, {cookieAuth: []}]
+      summary: List your media
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
       parameters:
-        - {name: status, in: query, schema: {$ref: '#/components/schemas/MediaStatus'}}
-        - {name: visibility, in: query, schema: {$ref: '#/components/schemas/Visibility'}}
-        - {name: search, in: query, schema: {type: string}}
+        - name: status
+          in: query
+          required: false
+          schema: {$ref: '#/components/schemas/MediaStatus'}
+        - name: visibility
+          in: query
+          required: false
+          schema: {$ref: '#/components/schemas/Visibility'}
+        - name: search
+          in: query
+          required: false
+          description: Text contained in the title.
+          schema: {type: string}
         - {$ref: '#/components/parameters/Page'}
         - {$ref: '#/components/parameters/PageSize'}
       responses:
         '200':
-          description: Paginated media.
+          description: Page of media, newest first.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/MediaPage'}
-              example:
-                items: [{id: 63d4b319-647e-4a50-a709-56fb75b4f1ab, source_filename: launch.mp4, source_mime_type: video/mp4, source_size_bytes: 104857600, storage_bytes: 157286400, sha256: 72d8f9d05ab5d52a4de21c312d228f72d879ed66366c4f5182276c9d09ce4c37, title: Launch video, description: Product launch, visibility: private, status: ready, duration_ms: 60000, width: 1920, height: 1080, video_codec: h264, audio_codec: aac, error_message: null, created_at: '2026-08-06T02:10:00Z', updated_at: '2026-08-06T02:15:00Z', published_at: '2026-08-06T02:15:00Z', variants: []}]
-                page: 1
-                page_size: 50
-                total: 1
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
     post:
       tags: [Media]
       operationId: uploadMedia
-      summary: Upload one source file and enqueue processing
-      security: [{bearerAuth: []}, {cookieAuth: []}]
-      parameters: [{$ref: '#/components/parameters/CsrfHeader'}]
+      summary: Upload a video
+      description: The transfer has no total deadline as long as it makes progress.
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfHeader'}
       requestBody:
         required: true
         content:
@@ -305,13 +383,17 @@ paths:
               type: object
               required: [file]
               properties:
-                file: {type: string, format: binary}
                 title: {type: string}
                 description: {type: string}
                 visibility: {$ref: '#/components/schemas/Visibility'}
+                file: {type: string, format: binary}
       responses:
         '202':
-          description: Source stored and processing queued.
+          description: File stored and processing queued. Poll the URL in `Location` until `status` is `ready` or
+            `failed`.
+          headers:
+            Location:
+              schema: {type: string}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/CreatedMedia'}
@@ -319,28 +401,37 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
         '413': {$ref: '#/components/responses/PayloadTooLarge'}
-  '{{API_ROUTE}}/media/imports':
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/media/imports:
     post:
       tags: [Media]
       operationId: importMedia
-      summary: Enqueue a protected remote import
-      description: Remote requests are validated against configured SSRF, redirect, timeout, proxy, and size policies.
-      security: [{bearerAuth: []}, {cookieAuth: []}]
-      parameters: [{$ref: '#/components/parameters/CsrfHeader'}]
+      summary: Import a video from a URL
+      description: |-
+        The server downloads the file in the background. Private and reserved networks are rejected
+        on every redirect.
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfHeader'}
       requestBody:
         required: true
         content:
           application/json:
             schema: {$ref: '#/components/schemas/RemoteImportRequest'}
-            example:
-              url: https://media.example.com/trailer.mp4
-              title: Product trailer
-              description: Launch trailer
-              visibility: unlisted
+            example: {url: 'https://media.example.com/trailer.mp4', title: Trailer, visibility: unlisted}
       responses:
         '202':
           description: Import queued.
+          headers:
+            Location:
+              schema: {type: string}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/CreatedMedia'}
@@ -348,27 +439,37 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-  '{{API_ROUTE}}/media/{media_id}':
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/media/{media_id}:
     get:
       tags: [Media]
       operationId: getMedia
-      summary: Get owned media and published renditions
-      security: [{bearerAuth: []}, {cookieAuth: []}]
-      parameters: [{$ref: '#/components/parameters/MediaId'}]
+      summary: Get a video
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/MediaId'}
       responses:
         '200':
-          description: Media details.
+          description: Metadata, status and renditions.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Media'}
-              example: {id: 63d4b319-647e-4a50-a709-56fb75b4f1ab, source_filename: launch.mp4, source_mime_type: video/mp4, source_size_bytes: 104857600, storage_bytes: 157286400, sha256: 72d8f9d05ab5d52a4de21c312d228f72d879ed66366c4f5182276c9d09ce4c37, title: Launch video, description: Product launch, visibility: private, status: ready, duration_ms: 60000, width: 1920, height: 1080, video_codec: h264, audio_codec: aac, error_message: null, created_at: '2026-08-06T02:10:00Z', updated_at: '2026-08-06T02:15:00Z', published_at: '2026-08-06T02:15:00Z', variants: []}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
     patch:
       tags: [Media]
       operationId: updateMedia
-      summary: Update media metadata and visibility
-      security: [{bearerAuth: []}, {cookieAuth: []}]
+      summary: Update metadata, visibility or ads
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
       parameters:
         - {$ref: '#/components/parameters/MediaId'}
         - {$ref: '#/components/parameters/CsrfHeader'}
@@ -377,7 +478,7 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/UpdateMediaRequest'}
-            example: {title: Product trailer, description: Updated description, visibility: public}
+            example: {title: New title, visibility: public}
       responses:
         '200':
           description: Updated media.
@@ -388,44 +489,82 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
     delete:
       tags: [Media]
       operationId: deleteMedia
-      summary: Cancel active work and enqueue media deletion
-      security: [{bearerAuth: []}, {cookieAuth: []}]
+      summary: Delete a video
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
       parameters:
         - {$ref: '#/components/parameters/MediaId'}
         - {$ref: '#/components/parameters/CsrfHeader'}
       responses:
-        '202': {description: Deletion accepted.}
+        '202':
+          description: Playback stops immediately; files are removed in the background.
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-  '{{API_ROUTE}}/media/{media_id}/retry':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/media/{media_id}/poster:
+    get:
+      tags: [Media]
+      operationId: getMediaPoster
+      summary: Get the still image as the owner
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/MediaId'}
+      responses:
+        '200':
+          description: Image.
+          content:
+            image/jpeg:
+              schema: {type: string, format: binary}
+        '304':
+          description: The copy named by `If-None-Match` is current.
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/media/{media_id}/retry:
     post:
       tags: [Processing]
       operationId: retryMediaProcessing
-      summary: Enqueue a new attempt for failed media
-      security: [{bearerAuth: []}, {cookieAuth: []}]
+      summary: Process a failed video again
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
       parameters:
         - {$ref: '#/components/parameters/MediaId'}
         - {$ref: '#/components/parameters/CsrfHeader'}
       responses:
-        '202': {description: Retry accepted.}
+        '202':
+          description: Processing queued.
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
-  '{{API_ROUTE}}/media/{media_id}/jobs':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/media/{media_id}/jobs:
     get:
       tags: [Processing]
       operationId: listMediaJobs
-      summary: List processing history for one media item
-      security: [{bearerAuth: []}, {cookieAuth: []}]
-      parameters: [{$ref: '#/components/parameters/MediaId'}]
+      summary: List the processing history of a video
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/MediaId'}
       responses:
         '200':
-          description: Processing jobs.
+          description: Jobs, newest first.
           content:
             application/json:
               schema:
@@ -433,378 +572,1262 @@ paths:
                 items: {$ref: '#/components/schemas/MediaJob'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
-  '{{API_ROUTE}}/media/{media_id}/playback-tokens':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/media/{media_id}/playback-tokens:
     post:
       tags: [Playback]
       operationId: createPlaybackToken
-      summary: Create a short-lived private playback URL
-      security: [{bearerAuth: []}, {cookieAuth: []}]
+      summary: Create a link to a private video
+      description: |-
+        The link must be opened before it expires; it then authorizes that browser for
+        `security.playback_session_ttl_seconds`.
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
       parameters:
         - {$ref: '#/components/parameters/MediaId'}
         - {$ref: '#/components/parameters/CsrfHeader'}
       responses:
         '200':
-          description: Signed token and watch URL.
+          description: Signed link.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/PlaybackToken'}
-              example:
-                token: signed-playback-token
-                expires_in_seconds: 900
-                watch_url: https://video.example.com/watch/4d65d154-7674-46c1-b87c-e20f4bda2bb0?token=signed-playback-token
+              example: {token: signed-token, expires_in_seconds: 900, watch_url: 'https://video.example.com/watch/4d65d154-7674-46c1-b87c-e20f4bda2bb0?token=signed-token'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-  '{{API_ROUTE}}/jobs':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/jobs:
     get:
       tags: [Processing]
       operationId: listJobs
-      summary: List account processing jobs
-      security: [{bearerAuth: []}, {cookieAuth: []}]
+      summary: List processing jobs
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
       parameters:
-        - {name: status, in: query, schema: {$ref: '#/components/schemas/JobStatus'}}
-        - {name: kind, in: query, schema: {$ref: '#/components/schemas/JobKind'}}
+        - name: status
+          in: query
+          required: false
+          schema: {$ref: '#/components/schemas/JobStatus'}
+        - name: kind
+          in: query
+          required: false
+          schema: {$ref: '#/components/schemas/JobKind'}
         - {$ref: '#/components/parameters/Page'}
         - {$ref: '#/components/parameters/PageSize'}
       responses:
         '200':
-          description: Paginated jobs.
+          description: Page of jobs, newest first.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/JobPage'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
-  '{{API_ROUTE}}/analytics/summary':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/analytics/summary:
     get:
       tags: [Analytics]
       operationId: analyticsSummary
-      summary: Get persisted analytics totals
-      security: [{bearerAuth: []}, {cookieAuth: []}]
+      summary: Get totals of a period
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
       parameters:
         - {$ref: '#/components/parameters/FromDate'}
         - {$ref: '#/components/parameters/ToDate'}
         - {$ref: '#/components/parameters/OptionalMediaId'}
       responses:
         '200':
-          description: Totals for the requested reporting range.
+          description: Totals.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AnalyticsSummary'}
               example:
-                from: '2026-08-01'
-                to: '2026-08-06'
+                from: '2026-11-25'
+                to: '2026-12-24'
                 media_id: null
-                totals: {views: 127, unique_viewers: 95, play_starts: 120, completed_views: 84, watch_time_ms: 6200000, bytes_served: 1843200000, qualified_views: 66}
+                totals: {views: 127, unique_viewers: 95, play_starts: 127, completed_views: 84, watch_time_ms: 6200000,
+                  bytes_served: 1843200000, qualified_views: 66}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
-  '{{API_ROUTE}}/analytics/time-series':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/analytics/time-series:
     get:
       tags: [Analytics]
       operationId: analyticsTimeSeries
-      summary: Get persisted daily analytics
-      security: [{bearerAuth: []}, {cookieAuth: []}]
+      summary: Get daily figures
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
       parameters:
         - {$ref: '#/components/parameters/FromDate'}
         - {$ref: '#/components/parameters/ToDate'}
         - {$ref: '#/components/parameters/OptionalMediaId'}
       responses:
         '200':
-          description: Daily points, including zero-value days.
+          description: One point per UTC day, including days without views.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AnalyticsTimeSeries'}
-              example:
-                from: '2026-08-05'
-                to: '2026-08-06'
-                media_id: null
-                points:
-                  - {day: '2026-08-05', views: 52, unique_viewers: 41, play_starts: 50, completed_views: 32, watch_time_ms: 2800000, bytes_served: 840000000, qualified_views: 27}
-                  - {day: '2026-08-06', views: 75, unique_viewers: 54, play_starts: 70, completed_views: 52, watch_time_ms: 3400000, bytes_served: 1003200000, qualified_views: 39}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
-  '{{API_ROUTE}}/analytics/countries':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/analytics/breakdown:
     get:
       tags: [Analytics]
-      operationId: analyticsCountries
-      summary: Get views, qualified views and watch time by viewer country
-      description: >-
-        Countries are resolved when playback starts, from a trusted CDN header
-        (`geolocation.country_header`) or a local MaxMind DB country database
-        (`geolocation.database_path`). Only the ISO 3166-1 alpha-2 code is kept;
-        `ZZ` means unknown. Sorted by views, most viewed first.
-      security: [{bearerAuth: []}, {cookieAuth: []}]
+      operationId: analyticsBreakdown
+      summary: Break views down by an attribute
+      description: |-
+        Attributes are determined when playback starts. Only the country code, the device class and
+        the host of the referring page are kept, never an IP address.
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - name: dimension
+          in: query
+          required: true
+          schema: {$ref: '#/components/schemas/BreakdownDimension'}
+        - {$ref: '#/components/parameters/FromDate'}
+        - {$ref: '#/components/parameters/ToDate'}
+        - {$ref: '#/components/parameters/OptionalMediaId'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Values with the most views first.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnalyticsBreakdown'}
+              example:
+                from: '2026-11-25'
+                to: '2026-12-24'
+                media_id: null
+                dimension: country
+                geolocation_enabled: true
+                items:
+                  - {value: PT, views: 61, qualified_views: 40, watch_time_ms: 3100000}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/analytics/top-media:
+    get:
+      tags: [Analytics]
+      operationId: analyticsTopMedia
+      summary: List your most viewed videos
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/FromDate'}
+        - {$ref: '#/components/parameters/ToDate'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Ranking.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TopMedia'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/monetization:
+    get:
+      tags: [Monetization]
+      operationId: getMonetization
+      summary: Get your program status and balance
+      description: Every monetization operation answers `404` when `monetization.enabled` is off.
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      responses:
+        '200':
+          description: Status, share, balance and program terms.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MonetizationProfile'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/monetization/application:
+    post:
+      tags: [Monetization]
+      operationId: applyForMonetization
+      summary: Apply for the revenue-share program
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/CsrfHeader'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MonetizationApplication'}
+            example: {accept_terms: true}
+      responses:
+        '200':
+          description: Current status.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MonetizationProfile'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/monetization/payout-method:
+    put:
+      tags: [Monetization]
+      operationId: setPayoutMethod
+      summary: Set where payouts are sent
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/CsrfHeader'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PayoutMethodRequest'}
+            example: {method: paypal, details: publisher@example.com}
+      responses:
+        '200':
+          description: Updated profile.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MonetizationProfile'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/monetization/earnings:
+    get:
+      tags: [Monetization]
+      operationId: getEarnings
+      summary: Get daily ad results and earnings
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
       parameters:
         - {$ref: '#/components/parameters/FromDate'}
         - {$ref: '#/components/parameters/ToDate'}
         - {$ref: '#/components/parameters/OptionalMediaId'}
       responses:
         '200':
-          description: Country breakdown for the range.
+          description: Totals and one point per UTC day.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/AnalyticsCountries'}
-              example:
-                from: '2026-08-05'
-                to: '2026-08-06'
-                media_id: null
-                geolocation_enabled: true
-                countries:
-                  - {country_code: US, views: 61, qualified_views: 40, watch_time_ms: 3100000}
-                  - {country_code: DE, views: 33, qualified_views: 20, watch_time_ms: 1700000}
+              schema: {$ref: '#/components/schemas/AdReport'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
-  '{{API_ROUTE}}/playback/{session_id}/events':
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/monetization/earnings/breakdown:
+    get:
+      tags: [Monetization]
+      operationId: getEarningsBreakdown
+      summary: Break earnings down by video or country
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - name: dimension
+          in: query
+          required: true
+          schema: {type: string, enum: [media, country]}
+        - {$ref: '#/components/parameters/FromDate'}
+        - {$ref: '#/components/parameters/ToDate'}
+        - {$ref: '#/components/parameters/OptionalMediaId'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Entries with the highest revenue first.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdBreakdown'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/monetization/adjustments:
+    get:
+      tags: [Monetization]
+      operationId: listAdjustments
+      summary: List manual corrections of your balance
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      responses:
+        '200':
+          description: Adjustments, newest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Adjustment'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/monetization/payouts:
+    get:
+      tags: [Monetization]
+      operationId: listPayouts
+      summary: List your payouts
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: {$ref: '#/components/schemas/PayoutStatus'}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+      responses:
+        '200':
+          description: Page of payouts, newest first.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PayoutPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      tags: [Monetization]
+      operationId: requestPayout
+      summary: Request a payout
+      description: One request can be open at a time. Omit `amount_micros` to withdraw the whole available balance.
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/CsrfHeader'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RequestPayout'}
+            example: {amount_micros: 75000000}
+      responses:
+        '201':
+          description: Amount reserved until an administrator settles the request.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Payout'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/admin/overview:
+    get:
+      tags: [Administration]
+      operationId: adminOverview
+      summary: Get server-wide figures
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/FromDate'}
+        - {$ref: '#/components/parameters/ToDate'}
+      responses:
+        '200':
+          description: Accounts, media, queues and views.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminOverview'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/admin/accounts:
+    get:
+      tags: [Administration]
+      operationId: adminListAccounts
+      summary: List accounts
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - name: search
+          in: query
+          required: false
+          description: Text contained in the email address or name.
+          schema: {type: string}
+        - name: status
+          in: query
+          required: false
+          schema: {$ref: '#/components/schemas/AccountStatus'}
+        - name: role
+          in: query
+          required: false
+          schema: {$ref: '#/components/schemas/AccountRole'}
+        - name: monetization_status
+          in: query
+          required: false
+          schema: {$ref: '#/components/schemas/MonetizationStatus'}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+      responses:
+        '200':
+          description: Page of accounts.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/admin/accounts/{account_id}:
+    get:
+      tags: [Administration]
+      operationId: adminGetAccount
+      summary: Get an account with its balance
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/AccountId'}
+      responses:
+        '200':
+          description: Account details.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDetails'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    patch:
+      tags: [Administration]
+      operationId: adminUpdateAccount
+      summary: Change access, quota or program status
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/AccountId'}
+        - {$ref: '#/components/parameters/CsrfHeader'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateAccountAccess'}
+            example: {monetization_status: approved, revenue_share_bps: 6000}
+      responses:
+        '200':
+          description: Updated account.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDetails'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/admin/accounts/{account_id}/adjustments:
+    post:
+      tags: [Administration]
+      operationId: adminAdjustBalance
+      summary: Correct the balance of a publisher
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/AccountId'}
+        - {$ref: '#/components/parameters/CsrfHeader'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateAdjustment'}
+            example: {amount_micros: -1500000, reason: Invalid traffic in November}
+      responses:
+        '201':
+          description: Account with the new balance.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDetails'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/admin/campaigns:
+    get:
+      tags: [Administration]
+      operationId: adminListCampaigns
+      summary: List ad campaigns
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: {$ref: '#/components/schemas/CampaignStatus'}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+      responses:
+        '200':
+          description: Page of campaigns. Archived ones are listed only with `status=archived`.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CampaignPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      tags: [Administration]
+      operationId: adminCreateCampaign
+      summary: Create an ad campaign
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/CsrfHeader'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CampaignInput'}
+            example:
+              name: Spring launch
+              advertiser: Acme
+              kind: direct
+              status: active
+              placements: [pre_roll, mid_roll]
+              creative_url: https://cdn.example.com/acme.mp4
+              click_url: https://acme.example.com/
+              cpm_micros: 8000000
+              daily_budget_micros: 50000000
+              skip_after_seconds: 5
+              countries: [PT, ES]
+      responses:
+        '201':
+          description: Campaign created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Campaign'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/admin/campaigns/{campaign_id}:
+    get:
+      tags: [Administration]
+      operationId: adminGetCampaign
+      summary: Get an ad campaign
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/CampaignId'}
+      responses:
+        '200':
+          description: Campaign with its lifetime delivery.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Campaign'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    put:
+      tags: [Administration]
+      operationId: adminReplaceCampaign
+      summary: Replace the definition of a campaign
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/CampaignId'}
+        - {$ref: '#/components/parameters/CsrfHeader'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CampaignInput'}
+      responses:
+        '200':
+          description: Updated campaign.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Campaign'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/admin/ads/report:
+    get:
+      tags: [Administration]
+      operationId: adminAdReport
+      summary: Get daily ad results of the server
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/FromDate'}
+        - {$ref: '#/components/parameters/ToDate'}
+      responses:
+        '200':
+          description: Totals and one point per UTC day.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdReport'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/admin/ads/breakdown:
+    get:
+      tags: [Administration]
+      operationId: adminAdBreakdown
+      summary: Break ad results down
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - name: dimension
+          in: query
+          required: true
+          schema: {type: string, enum: [campaign, account, media, country]}
+        - {$ref: '#/components/parameters/FromDate'}
+        - {$ref: '#/components/parameters/ToDate'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Entries with the highest revenue first.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdBreakdown'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/admin/payouts:
+    get:
+      tags: [Administration]
+      operationId: adminListPayouts
+      summary: List payouts of all publishers
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: {$ref: '#/components/schemas/PayoutStatus'}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+      responses:
+        '200':
+          description: Page of payouts.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PayoutPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/admin/payouts/{payout_id}:
+    patch:
+      tags: [Administration]
+      operationId: adminResolvePayout
+      summary: Settle a payout request
+      description: Gulfstream records the outcome; make the transfer in your payment system first.
+      security:
+        - {bearerAuth: []}
+        - {cookieAuth: []}
+      parameters:
+        - {$ref: '#/components/parameters/PayoutId'}
+        - {$ref: '#/components/parameters/CsrfHeader'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResolvePayout'}
+            example: {status: paid, reference: SEPA 2026-1204}
+      responses:
+        '200':
+          description: Settled payout. A rejected amount becomes available again.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Payout'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/playback/{session_id}/events:
     post:
       tags: [Playback]
       operationId: recordPlaybackEvent
-      summary: Record a player event for the active playback session
-      description: >-
-        Called by the generated player. Authorized by the playback-session cookie
-        or by the `signature` issued with the player page (third-party embeds,
-        where browsers withhold cookies). Watch time is capped by wall-clock time
-        between events and by playback progress.
-      security: [{playbackSessionCookie: []}, {}]
+      security: []
+      summary: Report playback progress
+      description: |-
+        Used by the player. The page contains the complete signed URL. Credited watch time never
+        exceeds elapsed time or playback progress.
       parameters:
-        - name: session_id
-          in: path
-          required: true
-          schema: {type: string, format: uuid}
-        - name: signature
-          in: query
-          required: false
-          description: Session signature embedded in the player page.
-          schema: {type: string}
+        - {$ref: '#/components/parameters/SessionId'}
+        - {$ref: '#/components/parameters/Signature'}
       requestBody:
         required: true
         content:
           application/json:
             schema: {$ref: '#/components/schemas/PlaybackEventRequest'}
-            examples:
-              play: {value: {kind: play, position_ms: 0, watched_delta_ms: 0}}
-              heartbeat: {value: {kind: heartbeat, position_ms: 30000, watched_delta_ms: 10000}}
-              ended: {value: {kind: ended, position_ms: 60000, watched_delta_ms: 0}}
+            example: {kind: heartbeat, position_ms: 30000, watched_delta_ms: 10000}
       responses:
-        '204': {description: Event persisted.}
+        '204':
+          description: Recorded.
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
-  '{{WATCH_ROUTE}}/{media_id}':
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/playback/{session_id}/ads:
+    post:
+      tags: [Playback]
+      operationId: requestAd
+      security: []
+      summary: Ask for an ad before a break
+      description: Used by the player. The server enforces targeting, budgets, frequency caps and the time between
+        breaks.
+      parameters:
+        - {$ref: '#/components/parameters/SessionId'}
+        - {$ref: '#/components/parameters/Signature'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AdBreakRequest'}
+            example: {placement: pre_roll}
+      responses:
+        '200':
+          description: The ad to play, or `null` to continue with the video.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdBreakResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{API_ROUTE}}/ads/{impression_id}/events:
+    post:
+      tags: [Playback]
+      operationId: recordAdEvent
+      security: []
+      summary: Report an ad event
+      description: |-
+        Used by the player. `impression` is accepted, and billed, only after the ad has been on
+        screen for `monetization.viewable_seconds` by the clock of the server.
+      parameters:
+        - {$ref: '#/components/parameters/ImpressionId'}
+        - {$ref: '#/components/parameters/Signature'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AdEventRequest'}
+            example: {kind: impression}
+      responses:
+        '204':
+          description: Recorded. Repeating an event changes nothing.
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{WATCH_ROUTE}}/{media_id}:
     get:
       tags: [Playback]
       operationId: watchMedia
-      summary: Open the generated HTML5 player
+      security: []
+      summary: Open the watch page
       parameters:
         - {$ref: '#/components/parameters/MediaId'}
         - name: token
           in: query
           required: false
-          description: Short-lived signed token used to redeem private playback cookies.
+          description: Token of a private link.
           schema: {type: string}
         - name: t
           in: query
           required: false
-          description: Start offset, for example `90`, `1m30s` or `1:30`. Alias `start`.
+          description: 'Start offset such as `90`, `1m30s` or `1:30`. Alias: `start`.'
           schema: {type: string}
       responses:
         '200':
-          description: Player HTML. Framing is limited to this site (`frame-ancestors 'self'`); use the embed route on other sites.
+          description: Player page. Only this site may frame it; other sites use the embed route.
           content:
-            text/html: {schema: {type: string}}
-        '303': {description: Private token redeemed; redirect removes the token from the browser address bar.}
+            text/html:
+              schema: {type: string}
+        '303':
+          description: Private link redeemed; the redirect removes the token from the address.
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
-  '{{EMBED_ROUTE}}/{media_id}':
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{EMBED_ROUTE}}/{media_id}:
     get:
       tags: [Playback]
       operationId: embedMedia
-      summary: Open the chromeless player for iframe embedding
-      description: >-
-        Public and unlisted media only. Framing is controlled by
-        `embed.allowed_origins` (`Content-Security-Policy: frame-ancestors`).
-        The embedded page posts `gulfstream:event` messages to its parent and
-        accepts `gulfstream:command` messages (play, pause, mute, unmute, seek).
+      security: []
+      summary: Open the player for an iframe
+      description: |-
+        Public and unlisted media only. `embed.allowed_origins` controls which sites may frame it.
+        The player posts `gulfstream:event` messages to its parent and accepts `gulfstream:command`
+        messages (`play`, `pause`, `mute`, `unmute`, `seek`).
       parameters:
         - {$ref: '#/components/parameters/MediaId'}
-        - {name: autoplay, in: query, required: false, description: 'Start automatically (muted unless `muted=0`).', schema: {type: string, enum: ['1', '0', 'true', 'false']}}
-        - {name: muted, in: query, required: false, schema: {type: string, enum: ['1', '0', 'true', 'false']}}
-        - {name: loop, in: query, required: false, schema: {type: string, enum: ['1', '0', 'true', 'false']}}
-        - {name: start, in: query, required: false, description: 'Start offset such as `90`, `1m30s` or `1:30`. Alias `t`.', schema: {type: string}}
+        - name: autoplay
+          in: query
+          required: false
+          description: Start automatically, muted unless `muted=0`.
+          schema: {type: string, enum: ['1', '0']}
+        - name: muted
+          in: query
+          required: false
+          schema: {type: string, enum: ['1', '0']}
+        - name: loop
+          in: query
+          required: false
+          schema: {type: string, enum: ['1', '0']}
+        - name: start
+          in: query
+          required: false
+          description: 'Start offset such as `90`, `1m30s` or `1:30`. Alias: `t`.'
+          schema: {type: string}
       responses:
         '200':
-          description: Embeddable player HTML.
+          description: Player page without surroundings.
           content:
-            text/html: {schema: {type: string}}
+            text/html:
+              schema: {type: string}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
-  '{{OEMBED_ROUTE}}':
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{OEMBED_ROUTE}}:
     get:
       tags: [Playback]
       operationId: oembed
-      summary: oEmbed provider for watch and embed links
+      security: []
+      summary: Describe a link for oEmbed consumers
       parameters:
-        - {name: url, in: query, required: true, description: Watch or embed URL on this server., schema: {type: string, format: uri}}
-        - {name: format, in: query, required: false, schema: {type: string, enum: [json]}}
-        - {name: maxwidth, in: query, required: false, schema: {type: integer, minimum: 1}}
-        - {name: maxheight, in: query, required: false, schema: {type: integer, minimum: 1}}
+        - name: url
+          in: query
+          required: true
+          description: Watch or embed URL of this server.
+          schema: {type: string, format: uri}
+        - name: format
+          in: query
+          required: false
+          schema: {type: string, enum: [json]}
+        - name: maxwidth
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1}
+        - name: maxheight
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1}
       responses:
         '200':
           description: oEmbed 1.0 video response.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/OembedResponse'}
+        '501':
+          description: Only the `json` format is available.
+        '400': {$ref: '#/components/responses/BadRequest'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '501': {description: Unsupported format (only JSON is provided).}
-  '{{STREAM_ROUTE}}/{media_id}/master.m3u8':
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{STREAM_ROUTE}}/{media_id}/master.m3u8:
     get:
       tags: [Playback]
       operationId: getMasterPlaylist
+      security: []
       summary: Get the HLS master playlist
-      parameters: [{$ref: '#/components/parameters/MediaId'}]
+      parameters:
+        - {$ref: '#/components/parameters/MediaId'}
       responses:
         '200':
-          description: HLS master playlist.
+          description: Playlist.
           content:
-            application/vnd.apple.mpegurl: {schema: {type: string}}
+            application/vnd.apple.mpegurl:
+              schema: {type: string}
+        '304':
+          description: Not modified.
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '403': {description: Cross-site request blocked by hotlink protection.}
+        '409': {$ref: '#/components/responses/Conflict'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
-  '{{STREAM_ROUTE}}/{media_id}/source':
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{STREAM_ROUTE}}/{media_id}/source:
     get:
       tags: [Playback]
       operationId: getOriginalSource
-      summary: Stream the retained original source
+      security: []
+      summary: Get the original file
+      description: |-
+        When HLS renditions exist, only the owner can fetch the original unless
+        `protection.expose_original_with_hls` is on.
       parameters:
         - {$ref: '#/components/parameters/MediaId'}
-        - name: Range
-          in: header
-          required: false
-          schema: {type: string, examples: ['bytes=0-1048575']}
+        - {$ref: '#/components/parameters/Range'}
       responses:
-        '200': {description: Full source response.}
-        '206': {description: Partial source response.}
+        '200':
+          description: Whole file.
+        '206':
+          description: Requested range.
+        '304':
+          description: Not modified.
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '416': {$ref: '#/components/responses/RangeNotSatisfiable'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{STREAM_ROUTE}}/{media_id}/poster:
+    get:
+      tags: [Playback]
+      operationId: getPoster
+      security: []
+      summary: Get the still image
+      parameters:
+        - {$ref: '#/components/parameters/MediaId'}
+      responses:
+        '200':
+          description: Image.
+          content:
+            image/jpeg:
+              schema: {type: string, format: binary}
+        '304':
+          description: Not modified.
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '403': {description: Cross-site request blocked by hotlink protection.}
+        '409': {$ref: '#/components/responses/Conflict'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
-        '416': {description: Range cannot be satisfied.}
-  '{{STREAM_ROUTE}}/{media_id}/{variant}/{asset}':
+        '503': {$ref: '#/components/responses/Unavailable'}
+  {{STREAM_ROUTE}}/{media_id}/{variant}/{asset}:
     get:
       tags: [Playback]
       operationId: getVariantAsset
-      summary: Get an HLS rendition playlist, initialization file, or segment
+      security: []
+      summary: Get a rendition playlist or segment
       parameters:
         - {$ref: '#/components/parameters/MediaId'}
-        - {name: variant, in: path, required: true, schema: {type: string}, example: 720p}
-        - {name: asset, in: path, required: true, schema: {type: string}, example: segment_000001.m4s}
+        - name: variant
+          in: path
+          required: true
+          schema: {type: string}
+          example: 720p
+        - name: asset
+          in: path
+          required: true
+          schema: {type: string}
+          example: segment_000001.m4s
+        - {$ref: '#/components/parameters/Range'}
       responses:
-        '200': {description: Playlist or segment asset.}
-        '206': {description: Partial asset response when enabled.}
+        '200':
+          description: Whole asset.
+        '206':
+          description: Requested range.
+        '304':
+          description: Not modified.
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '403': {description: Cross-site request blocked by hotlink protection.}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '416': {$ref: '#/components/responses/RangeNotSatisfiable'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503': {$ref: '#/components/responses/Unavailable'}
 components:
   securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: Gulfstream API key
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: Gulfstream API key}
     cookieAuth:
       type: apiKey
       in: cookie
-      name: configured-session-cookie
-      description: The actual cookie name is configured by `browser_auth.session_cookie_name`.
-    playbackSessionCookie:
-      type: apiKey
-      in: cookie
-      name: configured-playback-session-cookie
+      name: session
+      description: The name is set by `browser_auth.session_cookie_name`.
   parameters:
     MediaId:
       name: media_id
       in: path
       required: true
       schema: {type: string, format: uuid}
-    OptionalMediaId:
-      name: media_id
-      in: query
-      required: false
-      schema: {type: string, format: uuid}
     ApiKeyId:
       name: api_key_id
       in: path
       required: true
       schema: {type: string, format: uuid}
+    AccountId:
+      name: account_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    CampaignId:
+      name: campaign_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    PayoutId:
+      name: payout_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    SessionId:
+      name: session_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    ImpressionId:
+      name: impression_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    Signature:
+      name: signature
+      in: query
+      required: true
+      description: Signature issued by the server with the identifier.
+      schema: {type: string}
+    OptionalMediaId:
+      name: media_id
+      in: query
+      required: false
+      description: Limit the report to one of your videos.
+      schema: {type: string, format: uuid}
     Page:
       name: page
       in: query
+      required: false
       schema: {type: integer, minimum: 1, default: 1}
     PageSize:
       name: page_size
       in: query
-      description: Defaults and maximum are configured by the server.
+      required: false
+      description: Values above `api.maximum_page_size` are reduced to it.
+      schema: {type: integer, minimum: 1}
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Number of entries, reduced to `api.maximum_page_size`.
       schema: {type: integer, minimum: 1}
     FromDate:
       name: from
       in: query
+      required: false
+      description: First UTC day. Defaults to the usual reporting period before `to`.
       schema: {type: string, format: date}
     ToDate:
       name: to
       in: query
+      required: false
+      description: Last UTC day. Defaults to today.
       schema: {type: string, format: date}
+    Range:
+      name: Range
+      in: header
+      required: false
+      schema: {type: string}
+      example: bytes=0-1048575
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |-
+        Unique value per creation, for example a UUID. Repeating a request with the same key returns
+        the media created by the first one, so a retry after a network error is safe.
+      schema: {type: string, maxLength: 255}
     CsrfHeader:
       name: {{CSRF_HEADER_NAME_JSON}}
       in: header
       required: false
-      description: Required for state-changing requests authenticated by browser session; not used with bearer API keys.
-      schema: {type: string, writeOnly: true}
+      description: Required with cookie authentication. API keys do not need it.
+      schema: {type: string}
   responses:
-    BadRequest: {$ref: '#/components/responses/Error400'}
-    Unauthorized: {$ref: '#/components/responses/Error401'}
-    Forbidden: {$ref: '#/components/responses/Error403'}
-    TooManyRequests:
-      description: Per-client rate or concurrency limit reached. Retry after the `Retry-After` seconds.
-      headers:
-        Retry-After: {schema: {type: integer, minimum: 1}}
+    BadRequest:
+      description: 'The request is malformed or a value is invalid. Codes: `bad_request`, `remote_rejected`.'
       content:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorResponse'}
-    NotFound: {$ref: '#/components/responses/Error404'}
-    Conflict: {$ref: '#/components/responses/Error409'}
-    PayloadTooLarge: {$ref: '#/components/responses/Error413'}
-    InternalError: {$ref: '#/components/responses/Error500'}
-    Error400:
-      description: Invalid request.
-      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}, example: {error: {code: bad_request, message: invalid request}}}}
-    Error401:
-      description: Authentication required.
-      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}, example: {error: {code: unauthorized, message: authentication is required}}}}
-    Error403:
-      description: Permission denied.
-      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}, example: {error: {code: forbidden, message: permission denied}}}}
-    Error404:
-      description: Resource not found.
-      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}, example: {error: {code: not_found, message: resource not found}}}}
-    Error409:
-      description: Resource state conflict.
-      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}, example: {error: {code: conflict, message: operation conflicts with current state}}}}
-    Error413:
-      description: Request exceeds configured limits.
-      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}, example: {error: {code: payload_too_large, message: request body is too large}}}}
-    Error500:
-      description: Internal server error.
-      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}, example: {error: {code: internal_error, message: internal server error}}}}
+          example:
+            error: {code: bad_request, message: display_name is required, request_id: 0d9f6b9e-0f43-4c53-9d3e-0f6a2f5f8d11}
+    Unauthorized:
+      description: 'Credentials are missing, wrong or expired. Codes: `unauthorized`, `invalid_credentials`.'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+          example:
+            error: {code: unauthorized, message: authentication is required, request_id: 0d9f6b9e-0f43-4c53-9d3e-0f6a2f5f8d11}
+    Forbidden:
+      description: 'The caller may not do this. Codes: `forbidden`, `csrf_rejected`, `account_suspended`.'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+          example:
+            error: {code: forbidden, message: this operation requires an administrator account, request_id: 0d9f6b9e-0f43-4c53-9d3e-0f6a2f5f8d11}
+    NotFound:
+      description: The resource does not exist or belongs to someone else.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+          example:
+            error: {code: not_found, message: media not found, request_id: 0d9f6b9e-0f43-4c53-9d3e-0f6a2f5f8d11}
+    Conflict:
+      description: 'The current state does not allow this. Codes: `conflict`, `media_not_ready`.'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+          example:
+            error: {code: conflict, message: only failed media can be retried, request_id: 0d9f6b9e-0f43-4c53-9d3e-0f6a2f5f8d11}
+    PayloadTooLarge:
+      description: 'Codes: `payload_too_large`, `storage_quota_exceeded`.'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+          example:
+            error: {code: storage_quota_exceeded, message: account storage quota would be exceeded, request_id: 0d9f6b9e-0f43-4c53-9d3e-0f6a2f5f8d11}
+    UnsupportedMediaType:
+      description: The content type is not accepted.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+          example:
+            error: {code: unsupported_media_type, message: content type text/plain is not accepted, request_id: 0d9f6b9e-0f43-4c53-9d3e-0f6a2f5f8d11}
+    RangeNotSatisfiable:
+      description: The range starts after the end of the file.
+      headers:
+        Content-Range:
+          schema: {type: string}
+          example: bytes */1048576
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+          example:
+            error: {code: range_not_satisfiable, message: requested byte range cannot be satisfied, request_id: 0d9f6b9e-0f43-4c53-9d3e-0f6a2f5f8d11}
+    TooManyRequests:
+      description: This client sent too many requests.
+      headers:
+        Retry-After:
+          description: Seconds to wait before the next attempt.
+          schema: {type: integer, minimum: 1}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+          example:
+            error: {code: rate_limited, message: too many requests; retry in 3 seconds, request_id: 0d9f6b9e-0f43-4c53-9d3e-0f6a2f5f8d11}
+    Unavailable:
+      description: 'The server is busy or a request took too long. Codes: `overloaded`, `timeout`.'
+      headers:
+        Retry-After:
+          description: Seconds to wait before the next attempt.
+          schema: {type: integer, minimum: 1}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+          example:
+            error: {code: overloaded, message: the server is busy; retry shortly, request_id: 0d9f6b9e-0f43-4c53-9d3e-0f6a2f5f8d11}
   schemas:
-    Health:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string, description: Stable identifier for programs.}
+            message: {type: string, description: Explanation for people; may change.}
+            request_id: {type: string, description: Also in `X-Request-Id`; quote it in bug reports.}
+    Liveness:
       type: object
       required: [status]
-      properties: {status: {type: string}}
+      properties:
+        status: {type: string, enum: [ok]}
+    Readiness:
+      type: object
+      required: [status, checks]
+      properties:
+        status: {type: string, enum: [ready, unavailable]}
+        checks:
+          type: object
+          required: [database, storage, transcoder]
+          properties:
+            database: {type: string, enum: [ok, failed]}
+            storage: {type: string, enum: [ok, failed]}
+            transcoder: {type: string, enum: [ok, failed, disabled]}
+    AccountRole: {type: string, enum: [member, admin]}
+    AccountStatus: {type: string, enum: [active, suspended]}
+    MonetizationStatus: {type: string, enum: [disabled, pending, approved, rejected]}
+    Visibility: {type: string, enum: [private, public, unlisted]}
+    MediaStatus: {type: string, enum: [importing, queued, processing, ready, failed, deleting, deleted]}
+    JobKind: {type: string, enum: [remote_import, transcode, delete]}
+    JobStatus: {type: string, enum: [queued, running, succeeded, failed, cancelled]}
+    BreakdownDimension: {type: string, enum: [country, device, referrer, surface]}
+    DeviceClass: {type: string, enum: [desktop, mobile, tablet, tv, unknown]}
+    CampaignKind: {type: string, enum: [direct, vast]}
+    CampaignStatus: {type: string, enum: [active, paused, archived]}
+    AdPlacement: {type: string, enum: [pre_roll, mid_roll]}
+    PayoutStatus: {type: string, enum: [requested, paid, rejected]}
     RegisterAccountRequest:
       type: object
       required: [email, display_name, password]
@@ -812,46 +1835,69 @@ components:
       properties:
         email: {type: string, format: email}
         display_name: {type: string}
-        password: {type: string, format: password, writeOnly: true}
+        password: {type: string, format: password, description: Length limits are configured by the server.}
     LoginRequest:
       type: object
       required: [email, password]
       additionalProperties: false
       properties:
         email: {type: string, format: email}
-        password: {type: string, format: password, writeOnly: true}
+        password: {type: string, format: password}
     UpdateAccountRequest:
       type: object
       required: [display_name]
       additionalProperties: false
-      properties: {display_name: {type: string}}
-    CreateApiKeyRequest:
+      properties:
+        display_name: {type: string}
+    ChangePasswordRequest:
       type: object
-      required: [name]
+      required: [current_password, new_password]
       additionalProperties: false
-      properties: {name: {type: string}}
+      properties:
+        current_password: {type: string, format: password}
+        new_password: {type: string, format: password}
     Account:
       type: object
-      required: [id, email, display_name, status, storage_quota_bytes, storage_used_bytes, created_at, updated_at]
+      required: [id, email, display_name, role, status, monetization_status, storage_quota_bytes, storage_used_bytes,
+        created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
         email: {type: string, format: email}
         display_name: {type: string}
-        status: {type: string, enum: [active]}
-        storage_quota_bytes: {type: integer, format: int64}
-        storage_used_bytes: {type: integer, format: int64}
+        role: {$ref: '#/components/schemas/AccountRole'}
+        status: {$ref: '#/components/schemas/AccountStatus'}
+        monetization_status: {$ref: '#/components/schemas/MonetizationStatus'}
+        storage_quota_bytes: {type: integer}
+        storage_used_bytes: {type: integer}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
+    AccountPage:
+      type: object
+      required: [items, page, page_size, total, total_pages]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Account'}
+        page: {type: integer}
+        page_size: {type: integer}
+        total: {type: integer}
+        total_pages: {type: integer}
     Session:
       type: object
       required: [account, csrf_token, expires_at]
       properties:
         account: {$ref: '#/components/schemas/Account'}
-        csrf_token: {type: string, writeOnly: true}
+        csrf_token: {type: string, description: Send it in the CSRF header with every change.}
         expires_at: {type: string, format: date-time}
+    CreateApiKeyRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name: {type: string}
     ApiKeySummary:
       type: object
-      required: [id, name, created_at]
+      required: [id, name, created_at, last_used_at, revoked_at]
       properties:
         id: {type: string, format: uuid}
         name: {type: string}
@@ -864,12 +1910,31 @@ components:
       properties:
         id: {type: string, format: uuid}
         name: {type: string}
-        api_key: {type: string, writeOnly: true}
+        api_key: {type: string}
         created_at: {type: string, format: date-time}
-    Visibility: {type: string, enum: [private, unlisted, public]}
-    MediaStatus: {type: string, enum: [importing, queued, processing, ready, failed, deleting]}
-    JobStatus: {type: string, enum: [queued, running, succeeded, failed, cancelled]}
-    JobKind: {type: string, enum: [remote_import, transcode, delete]}
+    StatusCount:
+      type: object
+      required: [status, count]
+      properties:
+        status: {type: string}
+        count: {type: integer}
+    Dashboard:
+      type: object
+      required: [account, media_total, media_by_status, jobs_total, jobs_by_status, analytics_from, analytics_to,
+        analytics]
+      properties:
+        account: {$ref: '#/components/schemas/Account'}
+        media_total: {type: integer}
+        media_by_status:
+          type: array
+          items: {$ref: '#/components/schemas/StatusCount'}
+        jobs_total: {type: integer}
+        jobs_by_status:
+          type: array
+          items: {$ref: '#/components/schemas/StatusCount'}
+        analytics_from: {type: string, format: date}
+        analytics_to: {type: string, format: date}
+        analytics: {$ref: '#/components/schemas/AnalyticsTotals'}
     CreatedMedia:
       type: object
       required: [id, status]
@@ -882,45 +1947,54 @@ components:
       additionalProperties: false
       properties:
         url: {type: string, format: uri}
-        title: {type: [string, 'null']}
-        description: {type: [string, 'null']}
+        title: {type: string}
+        description: {type: string}
         visibility: {$ref: '#/components/schemas/Visibility'}
     UpdateMediaRequest:
       type: object
       additionalProperties: false
       properties:
-        title: {type: [string, 'null']}
-        description: {type: [string, 'null']}
+        title: {type: string}
+        description: {type: string}
         visibility: {$ref: '#/components/schemas/Visibility'}
+        ads_enabled: {type: boolean}
+      minProperties: 1
     MediaVariant:
       type: object
       required: [name, width, height, bandwidth_bps, codecs]
       properties:
         name: {type: string}
-        width: {type: integer, format: int64}
-        height: {type: integer, format: int64}
-        bandwidth_bps: {type: integer, format: int64}
+        width: {type: integer}
+        height: {type: integer}
+        bandwidth_bps: {type: integer}
         codecs: {type: string}
     Media:
       type: object
-      required: [id, source_filename, source_size_bytes, storage_bytes, title, description, visibility, status, created_at, updated_at, variants]
+      required: [id, source_filename, source_mime_type, source_size_bytes, storage_bytes, sha256, title, description,
+        visibility, status, ads_enabled, duration_ms, width, height, video_codec, audio_codec, error_message, poster_url,
+        watch_url, embed_url, created_at, updated_at, published_at, variants]
       properties:
         id: {type: string, format: uuid}
         source_filename: {type: string}
         source_mime_type: {type: [string, 'null']}
-        source_size_bytes: {type: integer, format: int64}
-        storage_bytes: {type: integer, format: int64}
+        source_size_bytes: {type: integer}
+        storage_bytes: {type: integer}
         sha256: {type: [string, 'null']}
         title: {type: string}
         description: {type: string}
         visibility: {$ref: '#/components/schemas/Visibility'}
         status: {$ref: '#/components/schemas/MediaStatus'}
-        duration_ms: {type: [integer, 'null'], format: int64}
-        width: {type: [integer, 'null'], format: int64}
-        height: {type: [integer, 'null'], format: int64}
+        ads_enabled: {type: boolean, description: Whether ads may run on this video when its owner takes part in
+            the program.}
+        duration_ms: {type: [integer, 'null']}
+        width: {type: [integer, 'null']}
+        height: {type: [integer, 'null']}
         video_codec: {type: [string, 'null']}
         audio_codec: {type: [string, 'null']}
         error_message: {type: [string, 'null']}
+        poster_url: {type: [string, 'null'], format: uri, description: Requires the owner's credentials.}
+        watch_url: {type: string, format: uri}
+        embed_url: {type: [string, 'null'], format: uri, description: '`null` for private media.'}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         published_at: {type: [string, 'null'], format: date-time}
@@ -929,72 +2003,88 @@ components:
           items: {$ref: '#/components/schemas/MediaVariant'}
     MediaPage:
       type: object
-      required: [items, page, page_size, total]
+      required: [items, page, page_size, total, total_pages]
       properties:
-        items: {type: array, items: {$ref: '#/components/schemas/Media'}}
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Media'}
         page: {type: integer}
         page_size: {type: integer}
-        total: {type: integer, format: int64}
+        total: {type: integer}
+        total_pages: {type: integer}
     MediaJob:
       type: object
-      required: [id, kind, status, attempts, maximum_attempts, run_after, created_at, updated_at]
+      required: [id, kind, status, attempts, maximum_attempts, run_after, error_message, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
         kind: {$ref: '#/components/schemas/JobKind'}
         status: {$ref: '#/components/schemas/JobStatus'}
-        attempts: {type: integer, format: int64}
-        maximum_attempts: {type: integer, format: int64}
+        attempts: {type: integer}
+        maximum_attempts: {type: integer}
         run_after: {type: string, format: date-time}
         error_message: {type: [string, 'null']}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
     JobListItem:
-      allOf:
-        - {$ref: '#/components/schemas/MediaJob'}
-        - type: object
-          required: [media_id, media_title]
-          properties:
-            media_id: {type: string, format: uuid}
-            media_title: {type: string}
+      type: object
+      required: [id, media_id, media_title, kind, status, attempts, maximum_attempts, run_after, error_message,
+        created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        media_id: {type: string, format: uuid}
+        media_title: {type: string}
+        kind: {$ref: '#/components/schemas/JobKind'}
+        status: {$ref: '#/components/schemas/JobStatus'}
+        attempts: {type: integer}
+        maximum_attempts: {type: integer}
+        run_after: {type: string, format: date-time}
+        error_message: {type: [string, 'null']}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
     JobPage:
       type: object
-      required: [items, page, page_size, total]
+      required: [items, page, page_size, total, total_pages]
       properties:
-        items: {type: array, items: {$ref: '#/components/schemas/JobListItem'}}
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/JobListItem'}
         page: {type: integer}
         page_size: {type: integer}
-        total: {type: integer, format: int64}
-    StatusCount:
+        total: {type: integer}
+        total_pages: {type: integer}
+    PlaybackToken:
       type: object
-      required: [status, count]
-      properties: {status: {type: string}, count: {type: integer, format: int64}}
+      required: [token, expires_in_seconds, watch_url]
+      properties:
+        token: {type: string}
+        expires_in_seconds: {type: integer}
+        watch_url: {type: string, format: uri}
     AnalyticsTotals:
       type: object
       required: [views, unique_viewers, play_starts, completed_views, watch_time_ms, bytes_served, qualified_views]
       properties:
-        views: {type: integer, format: int64}
-        unique_viewers: {type: integer, format: int64}
-        play_starts: {type: integer, format: int64}
-        completed_views: {type: integer, format: int64}
-        watch_time_ms: {type: integer, format: int64}
-        bytes_served: {type: integer, format: int64}
-        qualified_views:
-          type: integer
-          format: int64
-          description: >-
-            Views whose server-measured watch time reached
-            `analytics.qualified_view_seconds` (or the configured fraction of
-            shorter videos), counted once per viewer, media and day. Intended as
-            the billable unit for monetization.
+        views: {type: integer}
+        unique_viewers: {type: integer}
+        play_starts: {type: integer}
+        completed_views: {type: integer}
+        watch_time_ms: {type: integer}
+        bytes_served: {type: integer}
+        qualified_views: {type: integer}
     AnalyticsPoint:
-      allOf:
-        - {$ref: '#/components/schemas/AnalyticsTotals'}
-        - type: object
-          required: [day]
-          properties: {day: {type: string, format: date}}
+      type: object
+      required: [day, views, unique_viewers, play_starts, completed_views, watch_time_ms, bytes_served, qualified_views]
+      properties:
+        day: {type: string, format: date}
+        views: {type: integer}
+        unique_viewers: {type: integer}
+        play_starts: {type: integer}
+        completed_views: {type: integer}
+        watch_time_ms: {type: integer}
+        bytes_served: {type: integer}
+        qualified_views: {type: integer}
     AnalyticsSummary:
       type: object
-      required: [from, to, totals]
+      required: [from, to, media_id, totals]
       properties:
         from: {type: string, format: date}
         to: {type: string, format: date}
@@ -1002,115 +2092,401 @@ components:
         totals: {$ref: '#/components/schemas/AnalyticsTotals'}
     AnalyticsTimeSeries:
       type: object
-      required: [from, to, points]
+      required: [from, to, media_id, points]
       properties:
         from: {type: string, format: date}
         to: {type: string, format: date}
         media_id: {type: [string, 'null'], format: uuid}
-        points: {type: array, items: {$ref: '#/components/schemas/AnalyticsPoint'}}
-    CountryStats:
+        points:
+          type: array
+          items: {$ref: '#/components/schemas/AnalyticsPoint'}
+    BreakdownEntry:
       type: object
-      required: [country_code, views, qualified_views, watch_time_ms]
+      required: [value, views, qualified_views, watch_time_ms]
       properties:
-        country_code: {type: string, pattern: '^[A-Z]{2}$', description: ISO 3166-1 alpha-2; ZZ when unknown.}
-        views: {type: integer, format: int64}
-        qualified_views: {type: integer, format: int64}
-        watch_time_ms: {type: integer, format: int64}
-    AnalyticsCountries:
+        value: {type: string, description: 'Country code (`ZZ` when unknown), device class, referring host (`direct`
+            without one, `internal` for this site) or player surface.'}
+        views: {type: integer}
+        qualified_views: {type: integer}
+        watch_time_ms: {type: integer}
+    AnalyticsBreakdown:
       type: object
-      required: [from, to, geolocation_enabled, countries]
+      required: [from, to, media_id, dimension, geolocation_enabled, items]
       properties:
         from: {type: string, format: date}
         to: {type: string, format: date}
         media_id: {type: [string, 'null'], format: uuid}
-        geolocation_enabled: {type: boolean}
-        countries: {type: array, items: {$ref: '#/components/schemas/CountryStats'}}
-    OembedResponse:
+        dimension: {$ref: '#/components/schemas/BreakdownDimension'}
+        geolocation_enabled: {type: boolean, description: Whether this server can determine countries.}
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/BreakdownEntry'}
+    TopMedia:
       type: object
-      required: [version, type, title, provider_name, provider_url, width, height, html]
+      required: [from, to, items]
       properties:
-        version: {type: string, const: '1.0'}
-        type: {type: string, const: video}
-        title: {type: string}
-        provider_name: {type: string}
-        provider_url: {type: string, format: uri}
-        width: {type: integer}
-        height: {type: integer}
-        html: {type: string}
-    Dashboard:
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        items:
+          type: array
+          items:
+            type: object
+            required: [media_id, title, views, qualified_views, watch_time_ms]
+            properties:
+              media_id: {type: string, format: uuid}
+              title: {type: string}
+              views: {type: integer}
+              qualified_views: {type: integer}
+              watch_time_ms: {type: integer}
+    Balance:
       type: object
-      required: [account, media_total, media_by_status, jobs_total, jobs_by_status, analytics_from, analytics_to, analytics]
+      description: Amounts are millionths of the program currency.
+      required: [earned_micros, adjustments_micros, paid_micros, requested_micros, pending_micros, available_micros]
       properties:
-        account: {$ref: '#/components/schemas/Account'}
-        media_total: {type: integer, format: int64}
-        media_by_status: {type: array, items: {$ref: '#/components/schemas/StatusCount'}}
-        jobs_total: {type: integer, format: int64}
-        jobs_by_status: {type: array, items: {$ref: '#/components/schemas/StatusCount'}}
-        analytics_from: {type: string, format: date}
-        analytics_to: {type: string, format: date}
-        analytics: {$ref: '#/components/schemas/AnalyticsTotals'}
-    PlaybackToken:
+        earned_micros: {type: integer}
+        adjustments_micros: {type: integer}
+        paid_micros: {type: integer}
+        requested_micros: {type: integer, description: Reserved by an open payout request.}
+        pending_micros: {type: integer, description: Earned within the hold period.}
+        available_micros: {type: integer}
+    MonetizationProfile:
       type: object
-      required: [token, expires_in_seconds, watch_url]
+      required: [status, revenue_share_bps, payout_destination, balance, program]
       properties:
-        token: {type: string, writeOnly: true}
-        expires_in_seconds: {type: integer, format: int64}
-        watch_url: {type: string, format: uri}
+        status: {$ref: '#/components/schemas/MonetizationStatus'}
+        revenue_share_bps: {type: integer, description: Your share in basis points; 5500 is 55 %.}
+        payout_destination:
+          oneOf:
+            - type: object
+              required: [method, details]
+              properties:
+                method: {type: string}
+                details: {type: string}
+            - {type: 'null'}
+        balance: {$ref: '#/components/schemas/Balance'}
+        program:
+          type: object
+          required: [currency, terms_url, hold_days, minimum_payout_micros, payout_methods]
+          properties:
+            currency: {type: string, example: USD}
+            terms_url: {type: [string, 'null'], format: uri}
+            hold_days: {type: integer}
+            minimum_payout_micros: {type: integer}
+            payout_methods:
+              type: array
+              items: {type: string}
+    MonetizationApplication:
+      type: object
+      required: [accept_terms]
+      additionalProperties: false
+      properties:
+        accept_terms: {const: true}
+    PayoutMethodRequest:
+      type: object
+      required: [method, details]
+      additionalProperties: false
+      properties:
+        method: {type: string, description: One of `program.payout_methods`.}
+        details: {type: string, maxLength: 1000}
+    RequestPayout:
+      type: object
+      additionalProperties: false
+      properties:
+        amount_micros: {type: [integer, 'null'], minimum: 1}
+    Payout:
+      type: object
+      required: [id, account_id, account_email, amount_micros, currency, method, details, status, reference, note,
+        requested_at, resolved_at]
+      properties:
+        id: {type: string, format: uuid}
+        account_id: {type: string, format: uuid}
+        account_email: {type: string}
+        amount_micros: {type: integer}
+        currency: {type: string}
+        method: {type: string}
+        details: {type: string}
+        status: {$ref: '#/components/schemas/PayoutStatus'}
+        reference: {type: [string, 'null']}
+        note: {type: [string, 'null']}
+        requested_at: {type: string, format: date-time}
+        resolved_at: {type: [string, 'null'], format: date-time}
+    PayoutPage:
+      type: object
+      required: [items, page, page_size, total, total_pages]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Payout'}
+        page: {type: integer}
+        page_size: {type: integer}
+        total: {type: integer}
+        total_pages: {type: integer}
+    Adjustment:
+      type: object
+      required: [id, amount_micros, reason, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        amount_micros: {type: integer}
+        reason: {type: string}
+        created_at: {type: string, format: date-time}
+    AdTotals:
+      type: object
+      required: [starts, impressions, completes, skips, clicks, errors, gross_micros, publisher_micros]
+      properties:
+        starts: {type: integer}
+        impressions: {type: integer}
+        completes: {type: integer}
+        skips: {type: integer}
+        clicks: {type: integer}
+        errors: {type: integer}
+        gross_micros: {type: integer, description: Amount charged to advertisers.}
+        publisher_micros: {type: integer, description: Part credited to publishers.}
+    AdPoint:
+      type: object
+      required: [day, starts, impressions, completes, skips, clicks, errors, gross_micros, publisher_micros]
+      properties:
+        day: {type: string, format: date}
+        starts: {type: integer}
+        impressions: {type: integer}
+        completes: {type: integer}
+        skips: {type: integer}
+        clicks: {type: integer}
+        errors: {type: integer}
+        gross_micros: {type: integer, description: Amount charged to advertisers.}
+        publisher_micros: {type: integer, description: Part credited to publishers.}
+    AdReport:
+      type: object
+      required: [from, to, currency, totals, points]
+      properties:
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        currency: {type: string}
+        totals: {$ref: '#/components/schemas/AdTotals'}
+        points:
+          type: array
+          items: {$ref: '#/components/schemas/AdPoint'}
+    AdBreakdown:
+      type: object
+      required: [from, to, items]
+      properties:
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, label, starts, impressions, completes, skips, clicks, errors, gross_micros, publisher_micros]
+            properties:
+              id: {type: string}
+              label: {type: string}
+              starts: {type: integer}
+              impressions: {type: integer}
+              completes: {type: integer}
+              skips: {type: integer}
+              clicks: {type: integer}
+              errors: {type: integer}
+              gross_micros: {type: integer, description: Amount charged to advertisers.}
+              publisher_micros: {type: integer, description: Part credited to publishers.}
+    AdminOverview:
+      type: object
+      required: [accounts_total, accounts_suspended, applications_pending, media_total, media_failed, jobs_active,
+        storage_bytes, payouts_requested, payouts_requested_micros, campaigns_active, from, to, totals, points]
+      properties:
+        accounts_total: {type: integer}
+        accounts_suspended: {type: integer}
+        applications_pending: {type: integer}
+        media_total: {type: integer}
+        media_failed: {type: integer}
+        jobs_active: {type: integer}
+        storage_bytes: {type: integer}
+        payouts_requested: {type: integer}
+        payouts_requested_micros: {type: integer}
+        campaigns_active: {type: integer}
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        totals: {$ref: '#/components/schemas/AnalyticsTotals'}
+        points:
+          type: array
+          items: {$ref: '#/components/schemas/AnalyticsPoint'}
+    AccountDetails:
+      type: object
+      required: [id, email, display_name, role, status, monetization_status, storage_quota_bytes, storage_used_bytes,
+        created_at, updated_at, revenue_share_bps, media_total, balance, adjustments]
+      properties:
+        id: {type: string, format: uuid}
+        email: {type: string, format: email}
+        display_name: {type: string}
+        role: {$ref: '#/components/schemas/AccountRole'}
+        status: {$ref: '#/components/schemas/AccountStatus'}
+        monetization_status: {$ref: '#/components/schemas/MonetizationStatus'}
+        storage_quota_bytes: {type: integer}
+        storage_used_bytes: {type: integer}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        revenue_share_bps: {type: [integer, 'null'], description: Individual share; `null` follows the default.}
+        media_total: {type: integer}
+        balance: {$ref: '#/components/schemas/Balance'}
+        adjustments:
+          type: array
+          items: {$ref: '#/components/schemas/Adjustment'}
+    UpdateAccountAccess:
+      type: object
+      additionalProperties: false
+      properties:
+        status: {$ref: '#/components/schemas/AccountStatus'}
+        role: {$ref: '#/components/schemas/AccountRole'}
+        storage_quota_bytes: {type: integer, minimum: 1}
+        monetization_status: {$ref: '#/components/schemas/MonetizationStatus'}
+        revenue_share_bps: {type: [integer, 'null'], minimum: 0, maximum: 10000, description: '`null` returns to
+            the default share.'}
+    CreateAdjustment:
+      type: object
+      required: [amount_micros, reason]
+      additionalProperties: false
+      properties:
+        amount_micros: {type: integer, description: Negative amounts reduce the balance.}
+        reason: {type: string, maxLength: 500, description: Shown to the publisher.}
+    CampaignInput:
+      type: object
+      required: [name, advertiser, kind, status, placements, cpm_micros]
+      additionalProperties: false
+      properties:
+        name: {type: string, maxLength: 200}
+        advertiser: {type: string, maxLength: 200, description: Shown to viewers during the ad.}
+        kind: {$ref: '#/components/schemas/CampaignKind'}
+        status: {$ref: '#/components/schemas/CampaignStatus'}
+        placements:
+          type: array
+          minItems: 1
+          items: {$ref: '#/components/schemas/AdPlacement'}
+        creative_url: {type: [string, 'null'], format: uri, description: Video file; required for `direct` campaigns.}
+        click_url: {type: [string, 'null'], format: uri}
+        vast_url: {type: [string, 'null'], format: uri, description: 'VAST tag; required for `vast` campaigns. `[CACHEBUSTING]`,
+            `[TIMESTAMP]` and `[PAGEURL]` are filled in.'}
+        cpm_micros: {type: integer, minimum: 0, multipleOf: 1000, description: Price of 1000 viewable impressions.}
+        budget_micros: {type: [integer, 'null']}
+        daily_budget_micros: {type: [integer, 'null']}
+        frequency_cap_per_day: {type: [integer, 'null'], description: Impressions per viewer and UTC day.}
+        skip_after_seconds: {type: [integer, 'null'], description: '`null` makes the ad unskippable.'}
+        countries:
+          type: array
+          description: ISO 3166-1 alpha-2 codes; empty for all.
+          items: {type: string}
+        devices:
+          type: array
+          description: Empty for all.
+          items: {$ref: '#/components/schemas/DeviceClass'}
+        weight: {type: integer, minimum: 1, default: 1, description: Relative share among campaigns that qualify.}
+        starts_at: {type: [string, 'null'], format: date-time}
+        ends_at: {type: [string, 'null'], format: date-time}
+    Campaign:
+      type: object
+      required: [id, name, advertiser, kind, status, placements, creative_url, click_url, vast_url, cpm_micros,
+        budget_micros, daily_budget_micros, frequency_cap_per_day, skip_after_seconds, countries, devices, weight,
+        starts_at, ends_at, created_at, updated_at, delivery]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string, maxLength: 200}
+        advertiser: {type: string, maxLength: 200, description: Shown to viewers during the ad.}
+        kind: {$ref: '#/components/schemas/CampaignKind'}
+        status: {$ref: '#/components/schemas/CampaignStatus'}
+        placements:
+          type: array
+          minItems: 1
+          items: {$ref: '#/components/schemas/AdPlacement'}
+        creative_url: {type: [string, 'null'], format: uri, description: Video file; required for `direct` campaigns.}
+        click_url: {type: [string, 'null'], format: uri}
+        vast_url: {type: [string, 'null'], format: uri, description: 'VAST tag; required for `vast` campaigns. `[CACHEBUSTING]`,
+            `[TIMESTAMP]` and `[PAGEURL]` are filled in.'}
+        cpm_micros: {type: integer, minimum: 0, multipleOf: 1000, description: Price of 1000 viewable impressions.}
+        budget_micros: {type: [integer, 'null']}
+        daily_budget_micros: {type: [integer, 'null']}
+        frequency_cap_per_day: {type: [integer, 'null'], description: Impressions per viewer and UTC day.}
+        skip_after_seconds: {type: [integer, 'null'], description: '`null` makes the ad unskippable.'}
+        countries:
+          type: array
+          description: ISO 3166-1 alpha-2 codes; empty for all.
+          items: {type: string}
+        devices:
+          type: array
+          description: Empty for all.
+          items: {$ref: '#/components/schemas/DeviceClass'}
+        weight: {type: integer, minimum: 1, default: 1, description: Relative share among campaigns that qualify.}
+        starts_at: {type: [string, 'null'], format: date-time}
+        ends_at: {type: [string, 'null'], format: date-time}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        delivery: {$ref: '#/components/schemas/AdTotals'}
+    CampaignPage:
+      type: object
+      required: [items, page, page_size, total, total_pages]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Campaign'}
+        page: {type: integer}
+        page_size: {type: integer}
+        total: {type: integer}
+        total_pages: {type: integer}
+    ResolvePayout:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status: {type: string, enum: [paid, rejected]}
+        reference: {type: [string, 'null'], description: Transfer reference shown to the publisher.}
+        note: {type: [string, 'null']}
     PlaybackEventRequest:
       type: object
       required: [kind, position_ms, watched_delta_ms]
       additionalProperties: false
       properties:
         kind: {type: string, enum: [play, pause, seek, heartbeat, ended]}
-        position_ms: {type: integer, format: int64, minimum: 0}
-        watched_delta_ms: {type: integer, format: int64, minimum: 0}
-    ErrorResponse:
+        position_ms: {type: integer, minimum: 0}
+        watched_delta_ms: {type: integer, minimum: 0}
+    AdBreakRequest:
       type: object
-      required: [error]
+      required: [placement]
+      additionalProperties: false
       properties:
-        error:
-          type: object
-          required: [code, message]
-          properties:
-            code: {type: string}
-            message: {type: string}
-  examples:
-    Account:
-      value:
-        id: 92442cb8-8ed5-4457-a59e-a6b1a6f91143
-        email: developer@example.com
-        display_name: Example Developer
-        status: active
-        storage_quota_bytes: 107374182400
-        storage_used_bytes: 734003200
-        created_at: '2026-08-06T02:00:00+00:00'
-        updated_at: '2026-08-06T02:00:00+00:00'
-    Session:
-      value:
-        account: {id: 92442cb8-8ed5-4457-a59e-a6b1a6f91143, email: developer@example.com, display_name: Example Developer, status: active, storage_quota_bytes: 107374182400, storage_used_bytes: 734003200, created_at: '2026-08-06T02:00:00Z', updated_at: '2026-08-06T02:00:00Z'}
-        csrf_token: browser-csrf-token
-        expires_at: '2026-08-13T02:00:00+00:00'
-    Media:
-      value:
-        id: 4d65d154-7674-46c1-b87c-e20f4bda2bb0
-        source_filename: trailer.mp4
-        source_mime_type: video/mp4
-        source_size_bytes: 734003200
-        storage_bytes: 1048576000
-        sha256: 04715fb5f5d51a2ac6ef79dbea4d624a5fc7c693da21be7e0f20bb6a754b5402
-        title: Product trailer
-        description: Launch trailer
-        visibility: unlisted
-        status: ready
-        duration_ms: 60000
-        width: 1920
-        height: 1080
-        video_codec: h264
-        audio_codec: aac
-        error_message: null
-        created_at: '2026-08-06T02:00:00+00:00'
-        updated_at: '2026-08-06T02:04:00+00:00'
-        published_at: '2026-08-06T02:04:00+00:00'
-        variants:
-          - {name: 360p, width: 640, height: 360, bandwidth_bps: 952000, codecs: 'avc1.4d401e,mp4a.40.2'}
-          - {name: 720p, width: 1280, height: 720, bandwidth_bps: 3124000, codecs: 'avc1.64001f,mp4a.40.2'}
+        placement: {$ref: '#/components/schemas/AdPlacement'}
+    AdBreakResponse:
+      type: object
+      required: [ad]
+      properties:
+        ad:
+          oneOf:
+            - {$ref: '#/components/schemas/AdDecision'}
+            - {type: 'null'}
+    AdDecision:
+      type: object
+      required: [impression_id, kind, placement, advertiser, skip_after_seconds, event_url]
+      properties:
+        impression_id: {type: string, format: uuid}
+        kind: {$ref: '#/components/schemas/CampaignKind'}
+        placement: {$ref: '#/components/schemas/AdPlacement'}
+        advertiser: {type: string}
+        creative_url: {type: string, format: uri}
+        click_url: {type: string, format: uri}
+        vast_url: {type: string, format: uri}
+        skip_after_seconds: {type: [integer, 'null']}
+        event_url: {type: string, description: Signed path for the events of this ad.}
+    AdEventRequest:
+      type: object
+      required: [kind]
+      additionalProperties: false
+      properties:
+        kind: {type: string, enum: [start, impression, first_quartile, midpoint, third_quartile, complete, skip,
+            click, error]}
+    OembedResponse:
+      type: object
+      required: [version, type, title, provider_name, provider_url, width, height, html]
+      properties:
+        version: {const: '1.0'}
+        type: {const: video}
+        title: {type: string}
+        provider_name: {type: string}
+        provider_url: {type: string, format: uri}
+        width: {type: integer}
+        height: {type: integer}
+        html: {type: string}

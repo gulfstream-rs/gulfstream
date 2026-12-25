@@ -2,6 +2,39 @@
 
 All notable changes to Gulfstream are documented here. Releases follow Semantic Versioning.
 
+## 6.0.0 — 2026-12-25
+
+Breaking changes (no upgrade from 5.x):
+
+- The database schema changed. Start with a new database file; databases of 5.x are refused at startup.
+- The API moved to `/api/v1` in the example configuration, and several responses changed. `/analytics/countries` became `/analytics/breakdown?dimension=country`.
+- The configuration has new required settings, including the `[monetization]` section. Start from `config/gulfstream.example.toml` and check it with `gulfstream check-config`.
+- Forwarded client addresses and countries are ignored unless the peer is listed in `protection.trusted_proxies`.
+- Player templates use the markers `{{TITLE}}`, `{{HEAD_TAGS}}`, `{{HLS_SCRIPT}}` and `{{PLAYER_CONFIG_JSON}}`.
+
+Added:
+
+- **Ads and revenue share.** Campaigns with own video ads or VAST tags, pre-roll and mid-roll, budgets, targeting, frequency caps and weights. Impressions are billed after they were viewable, with caps against invalid traffic. Publishers have a balance with a hold, adjustments and payout requests.
+- **Administration.** Administrator role, granted with `gulfstream admin grant EMAIL`; pages and endpoints for accounts, campaigns, payouts and totals of the server.
+- **Analytics** by device, referrer and player besides country, and the most watched videos. Bots, link previews and the owner's own views are not counted. A replaced country database is picked up without a restart.
+- **Still images** for the library, the player and link previews.
+- `Idempotency-Key` for uploads and imports, `X-Request-Id` on every answer and in errors, `total_pages` in lists, password change, rate limits for the API and for sign-in attempts, request timeouts, and `503` with `Retry-After` under overload.
+- Logo, favicon and animated diagrams; `scripts/smoke-test.mjs` checks a running server from outside.
+
+Changed:
+
+- New web interface, designed for phones first: tab bar, poster library, upload queue, charts, earnings and administration. It follows the theme of the device and runs under a strict content security policy.
+- New player with ads, `ad-start` and `ad-end` events, and controls that adapt to its size.
+- Rewritten documentation with a new home page.
+- API keys are stored as keyed hashes, which makes authentication fast; passwords keep Argon2id.
+- Unreadable files fail at once instead of being processed repeatedly. Interrupted jobs get their attempt back.
+- Rust 1.100.1 and the latest versions of all dependencies, GitHub Actions and images; `chrono` was replaced by `jiff`.
+
+Fixed:
+
+- Qualities now cover the resolution of the source, and vertical or rotated videos are measured correctly.
+- Watch time, completion and unique viewers can no longer be inflated by the browser.
+
 ## 5.0.1 — 2026-10-19
 
 - Updated `rustls` to 0.23.46 (RUSTSEC-2026-0346, RUSTSEC-2026-0347, RUSTSEC-2026-0348, RUSTSEC-2026-0349).

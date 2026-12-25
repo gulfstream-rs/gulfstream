@@ -1,23 +1,28 @@
 use axum::{
-    Json,
-    extract::{Path, Query, State},
+    extract::State,
     http::{HeaderMap, StatusCode},
+    response::Response,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     application::media::{self, ListMediaFilter, MediaPage, UpdateMedia},
+    auth::PlaybackTokenKind,
     domain::media::{Media, MediaJob, MediaStatus, Visibility},
     error::AppError,
-    http::pagination::Pagination,
+    http::{
+        extract::{ApiJson, ApiPath, ApiQuery},
+        pagination::Pagination,
+        playback,
+    },
     state::AppState,
 };
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListMediaQuery {
-    pub status: Option<String>,
-    pub visibility: Option<String>,
+    pub status: Option<MediaStatus>,
+    pub visibility: Option<Visibility>,
     pub search: Option<String>,
     pub page: Option<u32>,
     pub page_size: Option<u32>,
@@ -33,13 +38,11 @@ pub struct PlaybackTokenResponse {
 pub async fn list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(query): Query<ListMediaQuery>,
-) -> Result<Json<MediaPage>, AppError> {
+    ApiQuery(query): ApiQuery<ListMediaQuery>,
+) -> Result<ApiJson<MediaPage>, AppError> {
     let authenticated = state.auth.authenticate(&headers).await?;
-    validate_status(query.status.as_deref())?;
-    validate_visibility(query.visibility.as_deref())?;
     let pagination = Pagination::from_query(query.page, query.page_size, &state.config.api);
-    Ok(Json(
+    Ok(ApiJson(
         media::list(
             &state,
             &authenticated,
@@ -59,10 +62,10 @@ pub async fn list(
 pub async fn get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(media_id): Path<String>,
-) -> Result<Json<Media>, AppError> {
+    ApiPath(media_id): ApiPath<String>,
+) -> Result<ApiJson<Media>, AppError> {
     let authenticated = state.auth.authenticate(&headers).await?;
-    Ok(Json(
+    Ok(ApiJson(
         media::get_owned(&state, &authenticated, &media_id).await?,
     ))
 }
@@ -70,11 +73,11 @@ pub async fn get(
 pub async fn update(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(media_id): Path<String>,
-    Json(request): Json<UpdateMedia>,
-) -> Result<Json<Media>, AppError> {
+    ApiPath(media_id): ApiPath<String>,
+    ApiJson(request): ApiJson<UpdateMedia>,
+) -> Result<ApiJson<Media>, AppError> {
     let authenticated = state.auth.authenticate_for_write(&headers).await?;
-    Ok(Json(
+    Ok(ApiJson(
         media::update(&state, &authenticated, &media_id, request).await?,
     ))
 }
@@ -82,7 +85,7 @@ pub async fn update(
 pub async fn delete(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(media_id): Path<String>,
+    ApiPath(media_id): ApiPath<String>,
 ) -> Result<StatusCode, AppError> {
     let authenticated = state.auth.authenticate_for_write(&headers).await?;
     media::delete(&state, &authenticated, &media_id).await?;
@@ -92,7 +95,7 @@ pub async fn delete(
 pub async fn retry(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(media_id): Path<String>,
+    ApiPath(media_id): ApiPath<String>,
 ) -> Result<StatusCode, AppError> {
     let authenticated = state.auth.authenticate_for_write(&headers).await?;
     media::retry(&state, &authenticated, &media_id).await?;
@@ -102,44 +105,50 @@ pub async fn retry(
 pub async fn jobs(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(media_id): Path<String>,
-) -> Result<Json<Vec<MediaJob>>, AppError> {
+    ApiPath(media_id): ApiPath<String>,
+) -> Result<ApiJson<Vec<MediaJob>>, AppError> {
     let authenticated = state.auth.authenticate(&headers).await?;
-    Ok(Json(media::jobs(&state, &authenticated, &media_id).await?))
+    Ok(ApiJson(
+        media::jobs(&state, &authenticated, &media_id).await?,
+    ))
 }
 
 pub async fn playback_token(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(media_id): Path<String>,
-) -> Result<Json<PlaybackTokenResponse>, AppError> {
+    ApiPath(media_id): ApiPath<String>,
+) -> Result<ApiJson<PlaybackTokenResponse>, AppError> {
     let authenticated = state.auth.authenticate_for_write(&headers).await?;
     media::assert_account_owns_media(&state.pool, &authenticated.account_id, &media_id).await?;
-    let token = state
-        .auth
-        .sign_playback_token(&media_id, &authenticated.account_id)?;
-    Ok(Json(PlaybackTokenResponse {
+    let token = state.auth.sign_playback_token(
+        PlaybackTokenKind::Link,
+        &media_id,
+        &authenticated.account_id,
+    )?;
+    Ok(ApiJson(PlaybackTokenResponse {
         watch_url: format!(
             "{}{}/{media_id}?token={token}",
             state.config.server.public_base_url, state.config.routes.watch
         ),
-        expires_in_seconds: state.config.security.playback_token_ttl_seconds,
+        expires_in_seconds: state.auth.playback_ttl_seconds(PlaybackTokenKind::Link),
         token,
     }))
 }
 
-fn validate_status(value: Option<&str>) -> Result<(), AppError> {
-    if value.is_some_and(|status| status.parse::<MediaStatus>().is_err()) {
-        return Err(AppError::BadRequest(
-            "invalid media status filter".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_visibility(value: Option<&str>) -> Result<(), AppError> {
-    if value.is_some_and(|visibility| visibility.parse::<Visibility>().is_err()) {
-        return Err(AppError::BadRequest("invalid visibility filter".to_owned()));
-    }
-    Ok(())
+/// Still image for the owner, also while the media is not public.
+pub async fn poster(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ApiPath(media_id): ApiPath<String>,
+) -> Result<Response, AppError> {
+    let authenticated = state.auth.authenticate(&headers).await?;
+    media::assert_account_owns_media(&state.pool, &authenticated.account_id, &media_id).await?;
+    let record = media::get_record(&state, &media_id).await?;
+    playback::serve_poster(
+        &state,
+        &record,
+        &headers,
+        &state.config.streaming.private_asset_cache_control,
+    )
+    .await
 }

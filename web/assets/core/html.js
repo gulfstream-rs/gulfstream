@@ -1,16 +1,10 @@
 /**
- * Auto-escaping HTML templating.
+ * Auto-escaping HTML templates.
  *
- * `html` is a tagged template: every interpolated value is HTML-escaped unless
- * it is itself the result of `html` (or explicitly wrapped with `raw`). Arrays
- * are flattened, and `null`, `undefined` and `false` render nothing, which makes
- * conditional fragments and lists safe and concise:
- *
- *   html`<li>${item.title}</li>`
- *   html`<ul>${items.map((item) => html`<li>${item}</li>`)}</ul>`
- *   html`${error && html`<p>${error.message}</p>`}`
+ * Every interpolated value is escaped unless it is itself the result of
+ * `html`. Arrays are joined; `null`, `undefined` and `false` render nothing.
  */
-export class SafeHtml {
+class SafeHtml {
   constructor(value) {
     this.value = value;
   }
@@ -20,31 +14,15 @@ export class SafeHtml {
   }
 }
 
-export function escapeHtml(value) {
-  return String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-/** Marks trusted, already-escaped markup. Never pass user-controlled input. */
-export function raw(value) {
-  return new SafeHtml(String(value ?? ''));
-}
+const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
 function serialize(value) {
-  if (value == null || value === false) return '';
+  if (value === null || value === undefined || value === false) return '';
   if (value instanceof SafeHtml) return value.value;
   if (Array.isArray(value)) return value.map(serialize).join('');
-  return escapeHtml(value);
+  return String(value).replace(/[&<>"']/g, (character) => ENTITIES[character]);
 }
 
 export function html(strings, ...values) {
-  let output = strings[0];
-  values.forEach((value, index) => {
-    output += serialize(value) + strings[index + 1];
-  });
-  return new SafeHtml(output);
+  return new SafeHtml(strings.reduce((output, part, index) => output + serialize(values[index - 1]) + part));
 }

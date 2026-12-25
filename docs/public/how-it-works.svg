@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 320" role="img" aria-labelledby="t d">
+<title id="t">How Gulfstream works</title>
+<desc id="d">A video file is uploaded to Gulfstream, converted to several qualities and streamed to websites, phones and shared links.</desc>
+<style>
+  svg { --card: #fff; --panel: #f6f8f8; --line: #d5dfde; --text: #10201f; --muted: #51635f; --teal: #0b7d88; --coral: #ff6a4d; --amber: #ffb02e; --mint: #12b5b0; }
+  @media (prefers-color-scheme: dark) { svg { --card: #131c20; --panel: #0b1215; --line: #2b3a40; --text: #e8f0f0; --muted: #9aacae; --teal: #2fd0c8; } }
+  text { font: 500 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: var(--text); }
+  .b { font-weight: 700; } .m { fill: var(--muted); font-size: 13px; } .c { text-anchor: middle; } .e { text-anchor: end; } .w { fill: #fff; }
+  .panel { fill: var(--panel); } .card { fill: var(--card); stroke: var(--line); }
+  .icon { fill: none; stroke: var(--teal); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .track { fill: none; stroke: var(--line); stroke-width: 2; }
+  .flow { fill: none; stroke-width: 7; stroke-linecap: round; stroke-dasharray: 0.1 26; animation: flow 1.3s linear infinite; }
+  @keyframes flow { to { stroke-dashoffset: -26.1; } }
+
+  .fill { transform-box: fill-box; transform-origin: left; animation: fill 4s ease-out infinite; }
+  @keyframes fill { 0% { transform: scaleX(0); } 55%, 100% { transform: scaleX(1); } }
+  .file { animation: bob 3s ease-in-out infinite; }
+  @keyframes bob { 50% { transform: translateY(-5px); } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+<rect class="panel" width="760" height="320" rx="20"/>
+<path class="track" d="M172 160H284"/><path class="flow" stroke="var(--teal)" d="M172 160H284"/>
+<path class="track" d="M476 160C530 160 540 66 594 66"/><path class="flow" stroke="var(--coral)" d="M476 160C530 160 540 66 594 66"/><path class="track" d="M476 160C530 160 540 160 594 160"/><path class="flow" stroke="var(--amber)" d="M476 160C530 160 540 160 594 160"/><path class="track" d="M476 160C530 160 540 254 594 254"/><path class="flow" stroke="var(--mint)" d="M476 160C530 160 540 254 594 254"/>
+<g class="file"><rect class="card" x="36" y="102" width="136" height="116" rx="16"/><rect class="icon" x="80" y="124" width="48" height="36" rx="7"/><path class="icon" d="m99 134 13 8-13 8z"/><text class="b c" x="104" y="185">trailer.mp4</text><text class="m c" x="104" y="204">file or link</text></g>
+<rect class="card" x="284" y="52" width="192" height="216" rx="18"/><g transform="translate(300 68) scale(.75)"><g stroke-width="4" stroke-linejoin="round"><path d="M13 7L15 8.1L17 9.3L19 10.4L21 11.5L23 12.7L25 13.8L27 15L29 16.1L31 17.2L33 18.4L35 19.5L37 20.6L39 21.8L39.9 22.3L39.9 22.3L39 22.5L37 22.6L35 22.5L33 22.1L31 21.5L29 20.7L27 19.8L25 19.1L23 18.5L21 18.3L19 18.4L17 19L15 19.8L13 20.9Z" fill="#ff6a4d" stroke="#ff6a4d"/><path d="M13 27.7L15 26.6L17 25.8L19 25.2L21 25.1L23 25.3L25 25.9L27 26.6L29 27.5L31 28.3L33 28.9L35 29.3L37 29.4L39 29.3L41 28.9L43 28.4L45 27.9L47 27.5L49 27.5L51 28.6L53 29.7L55 30.9L57 32L57 32L55 33.1L53 34.3L51 35.4L49 35.8L47 36.1L45 36.5L43 37L41 37.5L39 37.9L37 38L35 37.9L33 37.5L31 36.9L29 36.1L27 35.2L25 34.5L23 33.9L21 33.7L19 33.8L17 34.4L15 35.2L13 36.3Z" fill="#ffb02e" stroke="#ffb02e"/><path d="M13 43.1L15 42L17 41.2L19 40.6L21 40.5L23 40.7L25 41.3L27 42L29 42.9L31 43.7L33 44.3L34.7 44.7L34.7 44.7L33 45.6L31 46.8L29 47.9L27 49L25 50.2L23 51.3L21 52.5L19 53.6L17 54.7L15 55.9L13 57Z" fill="#12b5b0" stroke="#12b5b0"/></g></g><text class="b" x="354" y="90">Gulfstream</text><text class="m" x="354" y="109">your server</text><path class="track" d="M300 134H460"/>
+<text class="m" x="304" y="173">1080p</text><rect x="352" y="164" width="106" height="8" rx="4" fill="var(--line)"/><rect class="fill" x="352" y="164" width="106" height="8" rx="4" fill="var(--coral)" style="animation-delay:0s"/><text class="m" x="304" y="207">720p</text><rect x="352" y="198" width="106" height="8" rx="4" fill="var(--line)"/><rect class="fill" x="352" y="198" width="106" height="8" rx="4" fill="var(--amber)" style="animation-delay:.35s"/><text class="m" x="304" y="241">360p</text><rect x="352" y="232" width="106" height="8" rx="4" fill="var(--line)"/><rect class="fill" x="352" y="232" width="106" height="8" rx="4" fill="var(--mint)" style="animation-delay:.7s"/>
+<g><rect class="card" x="594" y="32" width="136" height="68" rx="14"/><path class="icon" d="M610 52h28v20h-28zM606 78h36"/><text class="b" x="654" y="63">Website</text><text class="m" x="654" y="81">embed</text></g>
+<g><rect class="card" x="594" y="126" width="136" height="68" rx="14"/><rect class="icon" x="616" y="143" width="19" height="34" rx="4"/><path class="icon" d="M623 171h5"/><text class="b" x="654" y="157">Phone</text><text class="m" x="654" y="175">adaptive</text></g>
+<g><rect class="card" x="594" y="220" width="136" height="68" rx="14"/><path class="icon" d="M622 262a6 6 0 0 0 8.5 0l4-4a6 6 0 0 0-8.5-8.500l-1.5 1.500M626 252a6 6 0 0 0-8.5 0l-4 4a6 6 0 0 0 8.5 8.500l1.5-1.5"/><text class="b" x="654" y="251">Link</text><text class="m" x="654" y="269">private too</text></g>
+</svg>

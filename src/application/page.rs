@@ -7,6 +7,7 @@ pub struct Page<T> {
     pub page: u32,
     pub page_size: u32,
     pub total: i64,
+    pub total_pages: i64,
 }
 
 impl<T> Page<T> {
@@ -16,6 +17,7 @@ impl<T> Page<T> {
             page,
             page_size,
             total,
+            total_pages: (total + i64::from(page_size) - 1) / i64::from(page_size),
         }
     }
 }

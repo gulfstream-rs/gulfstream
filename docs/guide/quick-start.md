@@ -1,36 +1,65 @@
 # Quick start
 
-Gulfstream requires FFmpeg and FFprobe. The fastest path is Docker Compose.
+## With Docker
 
-## Docker Compose
+You need Docker with Compose. FFmpeg, the database and the web interface are part of the image.
 
 ```bash
-# Clone and enter the repository
 git clone https://github.com/gulfstream-rs/gulfstream.git
 cd gulfstream
 
-# Create the active configuration and a complete local environment file
 cp config/gulfstream.example.toml config/gulfstream.toml
-{
-  printf '%s\n' 'GULFSTREAM_CONFIG=config/gulfstream.toml'
-  ./scripts/generate-secrets.sh
-} > .env
+./scripts/generate-secrets.sh > .env
 
-# Build and start the API, web interface, workers, and SQLite database
 docker compose up --build
 ```
 
-Open:
+| Open | To |
+| --- | --- |
+| `http://localhost:8080/app` | use the web interface |
+| `http://localhost:8080/openapi.yaml` | get the API description of this server |
+| `http://localhost:8080/health/ready` | check that everything works |
 
-- Web interface: `http://localhost:8080/app`
-- OpenAPI document: `http://localhost:8080/openapi.yaml`
-- Readiness: `http://localhost:8080/health/ready`
+## Create your account
 
-The example configuration uses administrator-token registration. Enter `GULFSTREAM_ADMIN_TOKEN` from `.env` on the registration page. Change `registration.mode` to `open` for unrestricted registration or `disabled` to prohibit new accounts.
+Registration asks for a token at first, so that nobody else can join your server. It is `GULFSTREAM_ADMIN_TOKEN` in `.env`.
+
+1. Open `/app/register` and create the account.
+2. Make it an administrator. This works only from the machine that runs the server:
+
+```bash
+docker compose exec gulfstream gulfstream admin grant you@example.com
+```
+
+Reload the page: the **Administration** section appears. To let everyone register, set `registration.mode = "open"`.
+
+## Upload with the API
+
+Create a key under **Account → API keys** and copy it; it is shown once.
+
+![Uploading a video with curl and polling until it is ready](/api.svg)
+
+```bash
+export KEY='gfs_…'
+export URL=http://localhost:8080
+
+curl "$URL/api/v1/media" \
+  -H "Authorization: Bearer $KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -F 'title=My first video' \
+  -F 'visibility=unlisted' \
+  -F 'file=@video.mp4;type=video/mp4'
+```
+
+```json
+{"id": "4d65d154-7674-46c1-b87c-e20f4bda2bb0", "status": "queued"}
+```
+
+Ask for `/api/v1/media/{id}` until `status` is `ready`. The answer then contains `watch_url` to share and `embed_url` for an `<iframe>`.
 
 ## Run from source
 
-Install Rust 1.97, FFmpeg, FFprobe, and SQLite-compatible build prerequisites, then:
+Requirements: Rust 1.100.1 (installed by `rustup` automatically), FFmpeg with FFprobe, and a C compiler for SQLite.
 
 ```bash
 cp config/gulfstream.example.toml config/gulfstream.toml
@@ -39,18 +68,14 @@ set -a; . ./.env; set +a
 cargo run --release -- --config config/gulfstream.toml
 ```
 
-## First API key
+Adjust `transcoding.ffmpeg_path` and `ffprobe_path` if the programs are not in `/usr/bin`. `gulfstream check-config` validates the file without starting the server.
 
-1. Register and sign in through `/app`.
-2. Open **Account**.
-3. Create an API key and copy it immediately.
-4. Use it as `Authorization: Bearer <key>` for API integrations.
+## Before you go public
 
-```bash
-curl -H "Authorization: Bearer $GULFSTREAM_API_KEY" \
-  http://localhost:8080/api/dashboard
-```
+- Put a reverse proxy with HTTPS in front, and set `server.public_base_url` to the public address.
+- Set `browser_auth.session_cookie_secure` and `analytics.cookie_secure` to `true`.
+- List the proxy in `protection.trusted_proxies` and name its `client_ip_header`. Otherwise every visitor looks like one client to rate limits, analytics and ad caps.
+- Limit `server.cors_allowed_origins` to your own sites.
+- Back up the database together with the storage directory.
 
-## Production checklist
-
-Before exposing Gulfstream publicly, use HTTPS, set both cookie `secure` settings to `true`, restrict CORS to exact origins, keep private-network imports disabled, place secrets in a secret manager, back up the database and storage together, and monitor the readiness endpoint and failed jobs.
+More in [Operations](/guide/operations) and [Security](/guide/security).

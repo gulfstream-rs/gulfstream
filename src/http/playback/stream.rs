@@ -1,5 +1,6 @@
 use std::{
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -7,82 +8,48 @@ use axum::body::Bytes;
 use futures_util::Stream;
 use tokio_util::io::ReaderStream;
 
-use crate::{application::analytics, state::AppState};
+use crate::application::delivery::{DeliveryKey, DeliveryLedger};
 
-pub(super) struct AnalyticsStream {
+/// Counts the bytes handed to the connection, also when the client leaves
+/// early.
+pub(super) struct CountedStream {
     inner: ReaderStream<tokio::io::Take<tokio::fs::File>>,
-    state: AppState,
-    account_id: String,
-    media_id: String,
-    session_id: Option<String>,
-    bytes_emitted: u64,
-    recording_scheduled: bool,
+    ledger: Arc<DeliveryLedger>,
+    key: Option<DeliveryKey>,
+    bytes: u64,
 }
-impl AnalyticsStream {
+
+impl CountedStream {
     pub(super) fn new(
         inner: ReaderStream<tokio::io::Take<tokio::fs::File>>,
-        state: AppState,
-        account_id: String,
-        media_id: String,
-        session_id: Option<String>,
+        ledger: Arc<DeliveryLedger>,
+        key: DeliveryKey,
     ) -> Self {
         Self {
             inner,
-            state,
-            account_id,
-            media_id,
-            session_id,
-            bytes_emitted: 0,
-            recording_scheduled: false,
+            ledger,
+            key: Some(key),
+            bytes: 0,
         }
-    }
-
-    fn schedule_recording(&mut self) {
-        if self.recording_scheduled || self.bytes_emitted == 0 {
-            return;
-        }
-        self.recording_scheduled = true;
-        let state = self.state.clone();
-        let account_id = self.account_id.clone();
-        let media_id = self.media_id.clone();
-        let session_id = self.session_id.clone();
-        let bytes = self.bytes_emitted;
-        tokio::spawn(async move {
-            if let Err(error) = analytics::record_bytes_served(
-                &state,
-                &account_id,
-                &media_id,
-                session_id.as_deref(),
-                bytes,
-            )
-            .await
-            {
-                tracing::error!(%error, %media_id, "failed to persist streamed byte analytics");
-            }
-        });
     }
 }
 
-impl Stream for AnalyticsStream {
+impl Stream for CountedStream {
     type Item = Result<Bytes, std::io::Error>;
 
     fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        match Pin::new(&mut self.inner).poll_next(context) {
-            Poll::Ready(Some(Ok(bytes))) => {
-                self.bytes_emitted = self.bytes_emitted.saturating_add(bytes.len() as u64);
-                Poll::Ready(Some(Ok(bytes)))
-            }
-            Poll::Ready(None) => {
-                self.schedule_recording();
-                Poll::Ready(None)
-            }
-            other => other,
+        let next = Pin::new(&mut self.inner).poll_next(context);
+        if let Poll::Ready(Some(Ok(bytes))) = &next {
+            self.bytes = self.bytes.saturating_add(bytes.len() as u64);
         }
+        next
     }
 }
 
-impl Drop for AnalyticsStream {
+impl Drop for CountedStream {
     fn drop(&mut self) {
-        self.schedule_recording();
+        if let Some(key) = self.key.take() {
+            self.ledger.add(key, self.bytes);
+        }
     }
 }

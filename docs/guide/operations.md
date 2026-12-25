@@ -1,22 +1,41 @@
 # Operations
 
-## Health checks
+## Health
 
-- `/health/live` confirms the process is serving requests.
-- `/health/ready` verifies SQLite, storage directories, and configured FFmpeg/FFprobe executables.
+| Route | Use it for |
+| --- | --- |
+| `/health/live` | restart the process when it no longer answers |
+| `/health/ready` | send traffic only while database, storage and FFmpeg work |
 
-## Backups
+`/health/ready` answers `503` and names the failing check. Overload does not affect it, so a busy server is not mistaken for a broken one.
 
-Back up the SQLite database and storage tree as one consistency unit. Pause writes or use an SQLite-safe snapshot procedure. Test restore procedures regularly.
+## Stop and update
 
-## Scaling
+On `SIGTERM` the server stops accepting requests, finishes open ones within `server.shutdown_grace_seconds`, stores collected statistics and hands running jobs back to the queue. Give the container at least that much time.
 
-Multiple worker tasks are supported in one process. Job leasing and publication fencing protect against duplicate ownership. SQLite is appropriate for a single-node deployment; moving to a multi-node control plane would require a database and storage implementation with equivalent transactional and atomic-publication guarantees.
+Before an update, make a backup and read the [changelog](https://github.com/gulfstream-rs/gulfstream/blob/main/CHANGELOG.md). `gulfstream check-config` tells you whether your configuration fits the new version.
 
-## Logging
+## Backup
 
-`observability.log_filter` accepts a tracing filter. Output can be human-readable or JSON. Request spans log methods and paths but deliberately omit query strings so secrets cannot leak through URLs.
+Save the database and the storage directory together:
 
-## Storage lifecycle
+```bash
+sqlite3 data/gulfstream.db "VACUUM INTO 'backup/gulfstream.db'"
+rsync -a --delete data/storage/ backup/storage/
+```
 
-`storage.preserve_deleted_media` selects permanent removal or movement to the configured trash directory. `transcoding.retain_original` controls whether the source remains after successful publication.
+Keep the secrets too. Without the password pepper nobody can sign in, and without the API key pepper no key works.
+
+## Logs
+
+`observability.log_filter` sets the detail, `json_logs` the format. Every request has an ID, returned as `X-Request-Id` and in error answers. Search the log for it when somebody reports a problem. Query strings are not logged, because they may contain tokens.
+
+## Growth
+
+One process serves many viewers: most of the work is reading files. In this order:
+
+1. Put a CDN in front of `/stream`.
+2. Raise `jobs.worker_count` when uploads wait too long and processors are idle.
+3. Move the storage directory to a larger volume.
+
+SQLite and the storage directory belong to one server. Do not start two processes on the same data.

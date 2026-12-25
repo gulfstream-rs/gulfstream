@@ -1,27 +1,42 @@
 use axum::{
-    Json,
-    extract::{Path, Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    extract::State,
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{Html, IntoResponse, Response},
 };
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{ensure_ready, original_exposed};
+use super::{ensure_ready, is_owner, original_exposed};
 use crate::{
     application::{
-        analytics::{self, PlaybackSurface, SessionContext},
+        analytics::{self, SessionContext},
         media::{self, MediaRecord},
     },
+    auth::PlaybackTokenKind,
     cookie::{self, SetCookie},
+    domain::{
+        analytics::{PlaybackEventKind, PlaybackSurface},
+        media::Visibility,
+    },
     error::AppError,
     http::{
+        ads::SignatureQuery,
         client::ClientAddress,
+        extract::{ApiJson, ApiPath, ApiQuery},
         template::{html_escape, script_json, substitute},
     },
+    infrastructure::audience,
     state::AppState,
+    util::{percent_encode, time::today},
 };
+
+/// Placeholders every player template must contain.
+pub const PLAYER_MARKERS: &[&str] = &[
+    "{{TITLE}}",
+    "{{HEAD_TAGS}}",
+    "{{HLS_SCRIPT}}",
+    "{{PLAYER_CONFIG_JSON}}",
+];
 
 /// Query string of the watch page.
 ///
@@ -50,31 +65,62 @@ pub struct EmbedQuery {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlaybackEventRequest {
-    pub kind: analytics::PlaybackEventKind,
+    pub kind: PlaybackEventKind,
     pub position_ms: i64,
     pub watched_delta_ms: i64,
 }
 
-#[derive(Debug, Default, Deserialize)]
-pub struct PlaybackEventQuery {
-    pub signature: Option<String>,
-}
-
-/// Client-side player options (`{{PLAYER_OPTIONS_JSON}}`).
+/// Everything the player script needs (`{{PLAYER_CONFIG_JSON}}`).
 #[derive(Debug, Serialize)]
-struct PlayerOptions {
-    surface: &'static str,
+struct PlayerConfig<'a> {
+    surface: PlaybackSurface,
+    title: &'a str,
+    site_name: &'a str,
+    source: Source,
+    poster_url: Option<String>,
+    duration_seconds: Option<f64>,
     autoplay: bool,
     muted: bool,
     #[serde(rename = "loop")]
     loop_playback: bool,
     start_seconds: f64,
+    /// Where playback events are reported; `null` when this visit is not
+    /// counted.
+    event_url: Option<String>,
+    heartbeat_seconds: u64,
+    ads: Option<AdConfig>,
     /// Canonical public watch link; `null` for private media.
     watch_url: Option<String>,
     /// Public embed URL; `null` when embedding is unavailable.
     embed_url: Option<String>,
-    title: String,
-    site_name: String,
+}
+
+#[derive(Debug, Serialize)]
+struct Source {
+    /// `hls` or `file`.
+    mode: &'static str,
+    url: String,
+    /// Original file for browsers that cannot play the HLS renditions.
+    fallback_url: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct AdConfig {
+    /// Asked for an ad before every break.
+    request_url: String,
+    /// `0` disables mid-roll breaks.
+    mid_roll_interval_seconds: u64,
+    load_timeout_seconds: u64,
+    /// Time on screen after which an ad counts as an impression.
+    viewable_seconds: u64,
+}
+
+/// Session of a visit that is counted.
+struct TrackedVisit {
+    session_id: String,
+    event_url: String,
+    ads: Option<AdConfig>,
+    new_visitor: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -101,7 +147,7 @@ impl EmbedOptions {
                 .start
                 .as_deref()
                 .or(query.t.as_deref())
-                .and_then(parse_timestamp)
+                .and_then(parse_offset)
                 .unwrap_or(0.0),
         }
     }
@@ -109,77 +155,55 @@ impl EmbedOptions {
 
 pub async fn watch(
     State(state): State<AppState>,
-    Path(media_id): Path<String>,
-    Query(query): Query<WatchQuery>,
+    ApiPath(media_id): ApiPath<String>,
+    ApiQuery(query): ApiQuery<WatchQuery>,
     client: ClientAddress,
+    method: Method,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let record = media::get_record(&state, &media_id).await?;
-    ensure_ready(&record)?;
-    if record.visibility == "private"
-        && let Some(token) = query.token.as_deref()
-    {
-        state
-            .auth
-            .verify_playback_token(token, &record.id, &record.account_id)?;
-        let mut response = StatusCode::SEE_OTHER.into_response();
-        response.headers_mut().insert(
-            header::LOCATION,
-            format!("{}/{}", state.config.routes.watch, record.id)
-                .parse::<HeaderValue>()
-                .map_err(AppError::internal)?,
-        );
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            state
-                .config
-                .streaming
-                .token_redirect_cache_control
-                .parse::<HeaderValue>()
-                .map_err(AppError::internal)?,
-        );
-        append_cookie(
-            response.headers_mut(),
-            &state,
-            &state.config.analytics.playback_cookie_name,
-            token,
-            &playback_redemption_cookie_path(&state, &record.id),
-            Some(state.config.security.playback_token_ttl_seconds),
-        )?;
-        return Ok(response);
+    let owner = is_owner(&state, &record, &headers).await;
+    let offset = query.start.as_deref().or(query.t.as_deref());
+    let mut asset_token = None;
+    if record.is_private() {
+        if let Some(token) = query.token.as_deref()
+            && state
+                .auth
+                .verify_playback_token(
+                    PlaybackTokenKind::Link,
+                    token,
+                    &record.id,
+                    &record.account_id,
+                )
+                .is_ok()
+        {
+            return redeem_link(&state, &record, offset);
+        }
+        if owner {
+            asset_token = Some(sign_session_token(&state, &record)?);
+        } else {
+            authorize_viewer(&state, &record, &headers)?;
+        }
     }
-    let playback_token = authorize_watch(&state, &record, &headers).await?;
+    ensure_ready(&record)?;
     let options = EmbedOptions {
-        start_seconds: query
-            .start
-            .as_deref()
-            .or(query.t.as_deref())
-            .and_then(parse_timestamp)
-            .unwrap_or(0.0),
+        start_seconds: offset.and_then(parse_offset).unwrap_or(0.0),
         ..EmbedOptions::default()
     };
-    let mut response = render_player(
-        &state,
-        &record,
-        &headers,
+    let visit = Visit {
+        headers: &headers,
         client,
-        PlaybackSurface::Watch,
-        &options,
-    )
-    .await?;
-    if let Some(token) = playback_token {
-        append_cookie(
-            response.headers_mut(),
+        surface: PlaybackSurface::Watch,
+        counted: method == Method::GET && (!owner || state.config.analytics.count_owner_views),
+    };
+    let mut response = render_player(&state, &record, &visit, &options).await?;
+    if let Some(token) = asset_token {
+        append_playback_cookie(
+            &mut response,
             &state,
-            &state.config.analytics.playback_cookie_name,
             &token,
-            &playback_asset_cookie_path(&state, &record.id),
-            Some(state.config.security.playback_token_ttl_seconds),
+            &asset_cookie_path(&state, &record.id),
         )?;
-        // The redemption cookie on the watch path is intentionally kept until
-        // it expires: it carries the same token as the asset cookie, and
-        // keeping it lets viewers reload the player page while the signed
-        // authorization is still valid.
     }
     // The watch page itself may only be framed by this site (the dashboard
     // preview); third-party sites use the dedicated embed route.
@@ -190,71 +214,245 @@ pub async fn watch(
     Ok(response)
 }
 
+/// Exchanges a shared link for a viewing cookie and removes the token from
+/// the address bar.
+fn redeem_link(
+    state: &AppState,
+    record: &MediaRecord,
+    offset: Option<&str>,
+) -> Result<Response, AppError> {
+    let watch_path = watch_cookie_path(state, &record.id);
+    let location = offset.map_or_else(
+        || watch_path.clone(),
+        |offset| format!("{watch_path}?t={}", percent_encode(offset)),
+    );
+    let token = sign_session_token(state, record)?;
+    let mut response = (
+        StatusCode::SEE_OTHER,
+        [
+            (header::LOCATION, location),
+            (
+                header::CACHE_CONTROL,
+                state.config.streaming.token_redirect_cache_control.clone(),
+            ),
+        ],
+    )
+        .into_response();
+    // One cookie authorizes the page, the other the files; neither is sent to
+    // other media.
+    for path in [watch_path, asset_cookie_path(state, &record.id)] {
+        append_playback_cookie(&mut response, state, &token, &path)?;
+    }
+    Ok(response)
+}
+
 /// Chromeless player for `<iframe>` embedding on other sites.
 ///
 /// Only public and unlisted media can be embedded: private media relies on
 /// cookies scoped to this site, which browsers withhold in third-party frames.
 pub async fn embed(
     State(state): State<AppState>,
-    Path(media_id): Path<String>,
-    Query(query): Query<EmbedQuery>,
+    ApiPath(media_id): ApiPath<String>,
+    ApiQuery(query): ApiQuery<EmbedQuery>,
     client: ClientAddress,
+    method: Method,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     if !state.config.embed.enabled {
         return Err(AppError::NotFound("embedding is disabled".to_owned()));
     }
     let record = media::get_record(&state, &media_id).await?;
-    if record.visibility == "private" {
-        return Err(AppError::Forbidden);
+    if record.is_private() {
+        return Err(AppError::Forbidden(
+            "private media cannot be embedded".to_owned(),
+        ));
     }
     ensure_ready(&record)?;
-    let options = EmbedOptions::from_query(&query);
-    let mut response = render_player(
-        &state,
-        &record,
-        &headers,
+    let counted = method == Method::GET
+        && (state.config.analytics.count_owner_views || !is_owner(&state, &record, &headers).await);
+    let visit = Visit {
+        headers: &headers,
         client,
-        PlaybackSurface::Embed,
-        &options,
-    )
-    .await?;
+        surface: PlaybackSurface::Embed,
+        counted,
+    };
+    let mut response =
+        render_player(&state, &record, &visit, &EmbedOptions::from_query(&query)).await?;
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
-        frame_ancestors(&state.config.embed.allowed_origins)
-            .parse::<HeaderValue>()
-            .map_err(AppError::internal)?,
+        header_value(&frame_ancestors(&state.config.embed.allowed_origins))?,
     );
     Ok(response)
+}
+
+/// Request attributes of a page load.
+struct Visit<'a> {
+    headers: &'a HeaderMap,
+    client: ClientAddress,
+    surface: PlaybackSurface,
+    counted: bool,
 }
 
 async fn render_player(
     state: &AppState,
     record: &MediaRecord,
-    headers: &HeaderMap,
-    client: ClientAddress,
-    surface: PlaybackSurface,
+    visit: &Visit<'_>,
     options: &EmbedOptions,
 ) -> Result<Response, AppError> {
-    state.protection.admit_session(client.key())?;
-    let existing_visitor = cookie::read(headers, &state.config.analytics.visitor_cookie_name);
-    let visitor_identifier = existing_visitor.clone().unwrap_or_else(|| {
+    state.protection.admit_session(visit.client.key())?;
+    let source = playback_source(state, record).await?;
+    let tracked = track(state, record, visit).await?;
+    let base = &state.config.server.public_base_url;
+    let routes = &state.config.routes;
+    let public = !record.is_private();
+    let watch_url = public.then(|| format!("{base}{}/{}", routes.watch, record.id));
+    let embed_url = (public && state.config.embed.enabled)
+        .then(|| format!("{base}{}/{}", routes.embed, record.id));
+    let poster_path = record
+        .poster_object_key
+        .is_some()
+        .then(|| format!("{}/{}/poster", routes.stream, record.id));
+    let head_tags = head_tags(
+        state,
+        record,
+        visit.surface,
+        watch_url.as_deref(),
+        embed_url.as_deref(),
+        poster_path.as_deref(),
+    );
+    let hls_script = if source.mode == "hls" {
+        hls_script(state)
+    } else {
+        String::new()
+    };
+    let (session, event_url, ads) = match tracked {
+        Some(visit) => (
+            Some((visit.session_id, visit.new_visitor)),
+            Some(visit.event_url),
+            visit.ads,
+        ),
+        None => (None, None, None),
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let duration_seconds = record.duration_ms.map(|duration| duration as f64 / 1000.0);
+    let config = script_json(&PlayerConfig {
+        surface: visit.surface,
+        title: &record.title,
+        site_name: &state.config.web.site_name,
+        source,
+        poster_url: poster_path,
+        duration_seconds,
+        autoplay: options.autoplay,
+        muted: options.muted,
+        loop_playback: options.loop_playback,
+        start_seconds: options.start_seconds,
+        event_url,
+        heartbeat_seconds: state.config.analytics.heartbeat_interval_seconds,
+        ads,
+        watch_url,
+        embed_url,
+    })?;
+    // Single-pass substitution: user-controlled title/description text that
+    // contains `{{...}}` is never rescanned for other markers.
+    let html = substitute(
+        &state.player_template,
+        &[
+            ("{{TITLE}}", &html_escape(&record.title)),
+            ("{{DESCRIPTION}}", &html_escape(&record.description)),
+            ("{{SITE_NAME}}", &html_escape(&state.config.web.site_name)),
+            (
+                "{{BRAND_COLOR}}",
+                &html_escape(&state.config.web.brand_color),
+            ),
+            ("{{HEAD_TAGS}}", &head_tags),
+            ("{{HLS_SCRIPT}}", &hls_script),
+            ("{{PLAYER_CONFIG_JSON}}", &config),
+        ],
+    );
+    let mut response = Html(html).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header_value(&state.config.streaming.player_cache_control)?,
+    );
+    if let Some((session_id, new_visitor)) = session {
+        let analytics = &state.config.analytics;
+        if let Some(visitor) = new_visitor {
+            append_cookie(
+                &mut response,
+                state,
+                &analytics.visitor_cookie_name,
+                &visitor,
+                &analytics.visitor_cookie_path,
+                analytics.visitor_cookie_max_age_seconds,
+            )?;
+        }
+        append_cookie(
+            &mut response,
+            state,
+            &analytics.playback_session_cookie_name,
+            &session_id,
+            &analytics.playback_session_cookie_path,
+            state.config.security.playback_session_ttl_seconds,
+        )?;
+    }
+    Ok(response)
+}
+
+async fn playback_source(state: &AppState, record: &MediaRecord) -> Result<Source, AppError> {
+    let variants: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM media_variants WHERE media_id = ?")
+            .bind(&record.id)
+            .fetch_one(&state.pool)
+            .await?;
+    let stream = format!("{}/{}", state.config.routes.stream, record.id);
+    let original = record
+        .original_object_key
+        .is_some()
+        .then(|| format!("{stream}/source"));
+    if variants > 0 {
+        Ok(Source {
+            mode: "hls",
+            url: format!("{stream}/master.m3u8"),
+            fallback_url: original.filter(|_| original_exposed(state, true)),
+        })
+    } else {
+        Ok(Source {
+            mode: "file",
+            url: original.ok_or(AppError::MediaNotReady)?,
+            fallback_url: None,
+        })
+    }
+}
+
+/// Starts a playback session unless this visit must not be counted.
+async fn track(
+    state: &AppState,
+    record: &MediaRecord,
+    visit: &Visit<'_>,
+) -> Result<Option<TrackedVisit>, AppError> {
+    let settings = &state.config.analytics;
+    let user_agent = audience::user_agent(visit.headers);
+    if !settings.enabled
+        || !visit.counted
+        || audience::is_excluded(user_agent, &settings.excluded_user_agents)
+    {
+        return Ok(None);
+    }
+    let existing_visitor = cookie::read(visit.headers, &settings.visitor_cookie_name);
+    let mut new_visitor = None;
+    let visitor_identifier = match (existing_visitor, visit.surface, visit.client.ip) {
+        (Some(visitor), _, _) => visitor,
         // Third-party frames frequently drop cookies; a daily-rotating
         // address/agent fingerprint keeps unique-viewer counts meaningful
         // without storing either value (it is hashed with a secret key).
-        match (surface, client.0) {
-            (PlaybackSurface::Embed, Some(ip)) => format!(
-                "embed:{}:{ip}:{}",
-                Utc::now().date_naive(),
-                headers
-                    .get(header::USER_AGENT)
-                    .and_then(|value| value.to_str().ok())
-                    .unwrap_or_default()
-            ),
-            _ => Uuid::new_v4().to_string(),
+        (None, PlaybackSurface::Embed, Some(ip)) => format!("embed:{}:{ip}:{user_agent}", today()),
+        (None, _, _) => {
+            let visitor = Uuid::new_v4().to_string();
+            new_visitor = Some(visitor.clone());
+            visitor
         }
-    });
-    let country_code = state.geolocation.country(headers, client.0);
+    };
+    let country_code = state.geolocation.country(visit.headers, visit.client);
     let session_id = analytics::start_session(
         state,
         &record.account_id,
@@ -262,174 +460,139 @@ async fn render_player(
         &SessionContext {
             visitor_identifier: &visitor_identifier,
             country_code: &country_code,
-            surface,
+            device: audience::device_class(user_agent),
+            referrer: &audience::referrer(visit.headers, &state.config.server.public_base_url),
+            surface: visit.surface,
         },
     )
     .await?;
-    let variant_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM media_variants WHERE media_id = ?")
-            .bind(&record.id)
-            .fetch_one(&state.pool)
-            .await?;
-    let (source_mode, source_url) = if variant_count > 0 {
-        (
-            "hls",
-            format!("{}/{}/master.m3u8", state.config.routes.stream, record.id),
-        )
-    } else if record.original_object_key.is_some() {
-        (
-            "file",
-            format!("{}/{}/source", state.config.routes.stream, record.id),
-        )
-    } else {
-        return Err(AppError::MediaNotReady);
-    };
-    let hls_script = if source_mode == "hls" {
-        state
-            .config
-            .player
-            .hls_javascript_url
-            .as_deref()
-            .map(|url| format!("<script src=\"{}\"></script>", html_escape(url)))
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
     let signature = state.auth.sign_playback_session(&session_id)?;
-    let event_url = format!(
-        "{}/playback/{session_id}/events?signature={signature}",
-        state.config.routes.api
-    );
-    let heartbeat_milliseconds = state
-        .config
-        .analytics
-        .heartbeat_interval_seconds
-        .saturating_mul(1000);
-    let fallback_url_json = if source_mode == "hls"
-        && record.original_object_key.is_some()
-        && original_exposed(state, true)
-    {
-        script_json(&format!(
-            "{}/{}/source",
-            state.config.routes.stream, record.id
-        ))?
-    } else {
-        "null".to_owned()
+    let endpoint = |name: &str| {
+        format!(
+            "{}/playback/{session_id}/{name}?signature={signature}",
+            state.config.routes.api
+        )
     };
-    let public = record.visibility != "private";
-    let base = state.config.server.public_base_url.trim_end_matches('/');
-    let watch_url = public.then(|| format!("{base}{}/{}", state.config.routes.watch, record.id));
-    let embed_url = (public && state.config.embed.enabled)
-        .then(|| format!("{base}{}/{}", state.config.routes.embed, record.id));
-    let player_options = script_json(&PlayerOptions {
-        surface: surface.as_str(),
-        autoplay: options.autoplay,
-        muted: options.muted,
-        loop_playback: options.loop_playback,
-        start_seconds: options.start_seconds,
-        watch_url: watch_url.clone(),
-        embed_url,
-        title: record.title.clone(),
-        site_name: state.config.web.site_name.clone(),
-    })?;
-    let mut head_links = String::new();
-    if let Some(url) = &watch_url {
-        head_links.push_str(&format!(
-            "<link rel=\"canonical\" href=\"{}\">",
-            html_escape(url)
+    Ok(Some(TrackedVisit {
+        event_url: endpoint("events"),
+        ads: ads_possible(state, record).then(|| {
+            let settings = &state.config.monetization;
+            AdConfig {
+                request_url: endpoint("ads"),
+                mid_roll_interval_seconds: settings.mid_roll_interval_seconds,
+                load_timeout_seconds: settings.ad_load_timeout_seconds,
+                viewable_seconds: settings.viewable_seconds,
+            }
+        }),
+        session_id,
+        new_visitor,
+    }))
+}
+
+/// Cheap check that spares the player pointless requests; the ad decision
+/// itself is made per break.
+fn ads_possible(state: &AppState, record: &MediaRecord) -> bool {
+    let settings = &state.config.monetization;
+    settings.enabled
+        && record.ads_enabled
+        && !record.is_private()
+        && record.duration_ms.is_none_or(|duration| {
+            u64::try_from(duration / 1000).unwrap_or(0) >= settings.minimum_media_seconds
+        })
+}
+
+fn hls_script(state: &AppState) -> String {
+    let player = &state.config.player;
+    let Some(url) = player.hls_javascript_url.as_deref() else {
+        return String::new();
+    };
+    let integrity = player
+        .hls_javascript_integrity
+        .as_deref()
+        .map(|value| {
+            format!(
+                " integrity=\"{}\" crossorigin=\"anonymous\"",
+                html_escape(value)
+            )
+        })
+        .unwrap_or_default();
+    format!("<script src=\"{}\"{integrity}></script>", html_escape(url))
+}
+
+/// Discovery and link-preview metadata. Private media reveals nothing.
+fn head_tags(
+    state: &AppState,
+    record: &MediaRecord,
+    surface: PlaybackSurface,
+    watch_url: Option<&str>,
+    embed_url: Option<&str>,
+    poster_path: Option<&str>,
+) -> String {
+    let base = &state.config.server.public_base_url;
+    let title = html_escape(&record.title);
+    let mut tags = String::new();
+    if surface == PlaybackSurface::Embed || record.visibility != Visibility::Public.as_str() {
+        // Embeds duplicate the watch page; unlisted and private media must
+        // not be discoverable through search engines.
+        tags.push_str("<meta name=\"robots\" content=\"noindex\">");
+    }
+    let Some(watch_url) = watch_url else {
+        return tags;
+    };
+    tags.push_str(&format!(
+        "<link rel=\"canonical\" href=\"{}\">",
+        html_escape(watch_url)
+    ));
+    if embed_url.is_some() {
+        tags.push_str(&format!(
+            "<link rel=\"alternate\" type=\"application/json+oembed\" href=\"{}\" title=\"{title}\">",
+            html_escape(&format!(
+                "{base}{}?format=json&url={}",
+                state.config.routes.oembed,
+                percent_encode(watch_url)
+            )),
         ));
-        if state.config.embed.enabled {
-            head_links.push_str(&format!(
-                "<link rel=\"alternate\" type=\"application/json+oembed\" href=\"{}\" title=\"{}\">",
-                html_escape(&format!(
-                    "{base}{}?format=json&url={}",
-                    state.config.routes.oembed,
-                    percent_encode(url)
-                )),
-                html_escape(&record.title)
+    }
+    let image = poster_path.map(|path| format!("{base}{path}"));
+    let properties = [
+        ("og:type", Some("video.other")),
+        ("og:site_name", Some(state.config.web.site_name.as_str())),
+        ("og:title", Some(record.title.as_str())),
+        ("og:description", Some(record.description.as_str())),
+        ("og:url", Some(watch_url)),
+        ("og:image", image.as_deref()),
+        ("og:video:url", embed_url),
+        ("og:video:type", embed_url.map(|_| "text/html")),
+        (
+            "twitter:card",
+            Some(if image.is_some() {
+                "summary_large_image"
+            } else {
+                "summary"
+            }),
+        ),
+    ];
+    for (property, value) in properties {
+        if let Some(value) = value.filter(|value| !value.is_empty()) {
+            tags.push_str(&format!(
+                "<meta property=\"{property}\" content=\"{}\">",
+                html_escape(value)
             ));
         }
     }
-    if surface == PlaybackSurface::Embed || record.visibility != "public" {
-        // Embeds duplicate the watch page; unlisted/private media must not
-        // be discoverable through search engines.
-        head_links.push_str("<meta name=\"robots\" content=\"noindex\">");
-    }
-    let stream_url_json = script_json(&source_url)?;
-    let event_url_json = script_json(&event_url)?;
-    let source_mode_json = script_json(source_mode)?;
-    let heartbeat = heartbeat_milliseconds.to_string();
-    let site_name = html_escape(&state.config.web.site_name);
-    let title = html_escape(&record.title);
-    let description = html_escape(&record.description);
-    // Single-pass substitution: user-controlled title/description text that
-    // contains `{{...}}` is never rescanned for other markers.
-    let html = substitute(
-        &state.player_template,
-        &[
-            ("{{TITLE}}", &title),
-            ("{{DESCRIPTION}}", &description),
-            ("{{SITE_NAME}}", &site_name),
-            ("{{HLS_SCRIPT}}", &hls_script),
-            ("{{STREAM_URL_JSON}}", &stream_url_json),
-            ("{{EVENT_URL_JSON}}", &event_url_json),
-            ("{{SOURCE_MODE_JSON}}", &source_mode_json),
-            ("{{FALLBACK_URL_JSON}}", &fallback_url_json),
-            ("{{HEARTBEAT_MILLISECONDS}}", &heartbeat),
-            ("{{PLAYER_OPTIONS_JSON}}", &player_options),
-            ("{{HEAD_LINKS}}", &head_links),
-        ],
-    );
-    let mut response = Html(html).into_response();
-    if existing_visitor.is_none() && surface == PlaybackSurface::Watch {
-        append_cookie(
-            response.headers_mut(),
-            state,
-            &state.config.analytics.visitor_cookie_name,
-            &visitor_identifier,
-            &state.config.analytics.visitor_cookie_path,
-            Some(state.config.analytics.visitor_cookie_max_age_seconds),
-        )?;
-    }
-    append_cookie(
-        response.headers_mut(),
-        state,
-        &state.config.analytics.playback_session_cookie_name,
-        &session_id,
-        &state.config.analytics.playback_session_cookie_path,
-        Some(state.config.security.playback_token_ttl_seconds),
-    )?;
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        state
-            .config
-            .streaming
-            .player_cache_control
-            .parse::<HeaderValue>()
-            .map_err(AppError::internal)?,
-    );
-    Ok(response)
+    tags
 }
 
 pub async fn playback_event(
     State(state): State<AppState>,
-    Path(session_id): Path<String>,
-    Query(query): Query<PlaybackEventQuery>,
-    headers: HeaderMap,
-    Json(request): Json<PlaybackEventRequest>,
+    ApiPath(session_id): ApiPath<String>,
+    ApiQuery(query): ApiQuery<SignatureQuery>,
+    ApiJson(request): ApiJson<PlaybackEventRequest>,
 ) -> Result<StatusCode, AppError> {
-    // Either the first-party session cookie or the signature issued with the
-    // player page (used by third-party embeds without cookies).
-    let cookie_matches = cookie::read(
-        &headers,
-        &state.config.analytics.playback_session_cookie_name,
-    )
-    .is_some_and(|cookie_session| cookie_session == session_id);
-    let signature_matches = query
-        .signature
-        .as_deref()
-        .is_some_and(|signature| state.auth.verify_playback_session(&session_id, signature));
-    if !cookie_matches && !signature_matches {
+    if !state
+        .auth
+        .verify_playback_session(&session_id, &query.signature)
+    {
         return Err(AppError::Unauthorized);
     }
     analytics::record_playback_event(
@@ -443,63 +606,77 @@ pub async fn playback_event(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn authorize_watch(
+/// Checks the cookie of a viewer who opened a shared link earlier.
+fn authorize_viewer(
     state: &AppState,
     record: &MediaRecord,
     headers: &HeaderMap,
-) -> Result<Option<String>, AppError> {
-    if record.visibility != "private" {
-        return Ok(None);
-    }
-    if headers.contains_key(header::AUTHORIZATION) {
-        let authenticated = state.auth.authenticate(headers).await?;
-        if authenticated.account_id != record.account_id {
-            return Err(AppError::Forbidden);
-        }
-        return Ok(Some(
-            state
-                .auth
-                .sign_playback_token(&record.id, &record.account_id)?,
-        ));
-    }
-    if let Some(token) = cookie::read(headers, &state.config.analytics.playback_cookie_name) {
-        state
-            .auth
-            .verify_playback_token(&token, &record.id, &record.account_id)?;
-        return Ok(Some(token));
-    }
-    Err(AppError::Unauthorized)
+) -> Result<(), AppError> {
+    let token = cookie::read(headers, &state.config.analytics.playback_cookie_name)
+        .ok_or(AppError::Unauthorized)?;
+    state.auth.verify_playback_token(
+        PlaybackTokenKind::Session,
+        &token,
+        &record.id,
+        &record.account_id,
+    )
 }
 
-fn playback_redemption_cookie_path(state: &AppState, media_id: &str) -> String {
-    format!("{}/{}", state.config.routes.watch, media_id)
+fn sign_session_token(state: &AppState, record: &MediaRecord) -> Result<String, AppError> {
+    state
+        .auth
+        .sign_playback_token(PlaybackTokenKind::Session, &record.id, &record.account_id)
 }
 
-fn playback_asset_cookie_path(state: &AppState, media_id: &str) -> String {
+fn watch_cookie_path(state: &AppState, media_id: &str) -> String {
+    format!("{}/{media_id}", state.config.routes.watch)
+}
+
+fn asset_cookie_path(state: &AppState, media_id: &str) -> String {
     format!("{}/{media_id}/", state.config.routes.stream)
 }
 
+fn append_playback_cookie(
+    response: &mut Response,
+    state: &AppState,
+    token: &str,
+    path: &str,
+) -> Result<(), AppError> {
+    append_cookie(
+        response,
+        state,
+        &state.config.analytics.playback_cookie_name,
+        token,
+        path,
+        state.config.security.playback_session_ttl_seconds,
+    )
+}
+
 fn append_cookie(
-    headers: &mut HeaderMap,
+    response: &mut Response,
     state: &AppState,
     name: &str,
     value: &str,
     path: &str,
-    max_age: Option<i64>,
+    max_age_seconds: i64,
 ) -> Result<(), AppError> {
     cookie::append(
-        headers,
+        response.headers_mut(),
         SetCookie {
             name,
             value,
             path,
             domain: None,
-            max_age_seconds: max_age,
+            max_age_seconds: Some(max_age_seconds),
             http_only: true,
             secure: state.config.analytics.cookie_secure,
             same_site: state.config.analytics.cookie_same_site.as_cookie_value(),
         },
     )
+}
+
+fn header_value(value: &str) -> Result<HeaderValue, AppError> {
+    value.parse().map_err(AppError::internal)
 }
 
 /// `Content-Security-Policy` value restricting who may frame the embed.
@@ -521,7 +698,7 @@ fn flag(value: Option<&str>) -> bool {
 }
 
 /// Parses `90`, `90.5`, `1m30s`, `1h2m3s` or `2:30` into seconds.
-fn parse_timestamp(value: &str) -> Option<f64> {
+fn parse_offset(value: &str) -> Option<f64> {
     let value = value.trim();
     if let Ok(seconds) = value.parse::<f64>() {
         return (seconds.is_finite() && seconds >= 0.0).then_some(seconds);
@@ -557,19 +734,6 @@ fn parse_timestamp(value: &str) -> Option<f64> {
     Some(total)
 }
 
-/// Percent-encodes a URL for use as a query parameter value.
-fn percent_encode(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    encoded
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,11 +764,11 @@ mod tests {
 
     #[test]
     fn timestamps_accept_common_formats() {
-        assert_eq!(parse_timestamp("90"), Some(90.0));
-        assert_eq!(parse_timestamp("2:30"), Some(150.0));
-        assert_eq!(parse_timestamp("1h2m3s"), Some(3723.0));
-        assert_eq!(parse_timestamp("-4"), None);
-        assert_eq!(parse_timestamp("1x"), None);
+        assert_eq!(parse_offset("90"), Some(90.0));
+        assert_eq!(parse_offset("2:30"), Some(150.0));
+        assert_eq!(parse_offset("1h2m3s"), Some(3723.0));
+        assert_eq!(parse_offset("-4"), None);
+        assert_eq!(parse_offset("1x"), None);
     }
 
     #[test]
@@ -616,14 +780,6 @@ mod tests {
         assert_eq!(
             frame_ancestors(&["https://a.example".to_owned()]),
             "frame-ancestors 'self' https://a.example"
-        );
-    }
-
-    #[test]
-    fn urls_are_percent_encoded() {
-        assert_eq!(
-            percent_encode("https://x.test/watch/a b?c=d"),
-            "https%3A%2F%2Fx.test%2Fwatch%2Fa%20b%3Fc%3Dd"
         );
     }
 }

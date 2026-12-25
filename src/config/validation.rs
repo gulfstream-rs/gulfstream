@@ -8,6 +8,8 @@ impl Config {
     pub(crate) fn validate(&self) -> anyhow::Result<()> {
         validate_absolute_http_url(&self.server.public_base_url, "server.public_base_url")?;
         if self.server.max_request_body_bytes == 0
+            || self.server.max_json_body_bytes == 0
+            || self.server.request_timeout_seconds == 0
             || self.server.max_in_flight_requests == 0
             || self.server.shutdown_grace_seconds == 0
         {
@@ -57,6 +59,11 @@ impl Config {
         }
 
         if self.web.enabled {
+            if self.web.dashboard_reporting_days > self.analytics.maximum_reporting_days {
+                bail!(
+                    "web.dashboard_reporting_days cannot exceed analytics.maximum_reporting_days"
+                );
+            }
             if self.web.site_name.trim().is_empty()
                 || self.web.tagline.trim().is_empty()
                 || self.web.date_locale.trim().is_empty()
@@ -188,11 +195,9 @@ impl Config {
             "security.playback_signing_key",
         )?;
         if self.security.playback_token_ttl_seconds <= 0
-            || self.security.api_key_argon2_memory_kib == 0
-            || self.security.api_key_argon2_iterations == 0
-            || self.security.api_key_argon2_parallelism == 0
+            || self.security.playback_session_ttl_seconds <= 0
         {
-            bail!("security token and Argon2 settings must be greater than zero");
+            bail!("security playback lifetimes must be greater than zero");
         }
 
         validate_secret(&self.analytics.viewer_hash_key, "analytics.viewer_hash_key")?;
@@ -202,16 +207,12 @@ impl Config {
             || self.analytics.heartbeat_interval_seconds == 0
             || self.analytics.maximum_heartbeat_delta_ms <= 0
             || self.analytics.visitor_cookie_max_age_seconds <= 0
+            || self.analytics.flush_interval_seconds == 0
         {
             bail!("analytics reporting and interval settings are invalid");
         }
-        if (self.analytics.raw_event_retention_days > 0
-            || self.analytics.playback_session_retention_days > 0)
-            && self.analytics.maintenance_interval_seconds == 0
-        {
-            bail!(
-                "analytics.maintenance_interval_seconds must be positive when retention is enabled"
-            );
+        if self.analytics.maintenance_interval_seconds == 0 {
+            bail!("analytics.maintenance_interval_seconds must be positive");
         }
         validate_cookie_name(
             &self.analytics.visitor_cookie_name,
@@ -249,15 +250,16 @@ impl Config {
             bail!("analytics.cookie_secure must be true when SameSite is none");
         }
         if self.analytics.qualified_view_seconds == 0
-            || !(self.analytics.qualified_view_minimum_fraction > 0.0
-                && self.analytics.qualified_view_minimum_fraction <= 1.0)
+            || !is_positive_fraction(self.analytics.qualified_view_minimum_fraction)
+            || !is_positive_fraction(self.analytics.completed_view_minimum_fraction)
         {
             bail!(
-                "analytics.qualified_view_seconds must be positive and \
-                 analytics.qualified_view_minimum_fraction must be in (0, 1]"
+                "analytics.qualified_view_seconds must be positive and the \
+                 analytics minimum fractions must be in (0, 1]"
             );
         }
         self.validate_protection()?;
+        self.validate_monetization()?;
 
         if self.uploads.minimum_source_bytes == 0
             || self.uploads.maximum_source_bytes == 0
@@ -397,6 +399,20 @@ impl Config {
             {
                 bail!("transcoding audio, HLS, scaling, and profile settings must be configured");
             }
+            if self.transcoding.poster_enabled {
+                validate_component(
+                    &self.transcoding.poster_filename,
+                    "transcoding.poster_filename",
+                )?;
+                if self.transcoding.poster_maximum_height == 0
+                    || !(0.0..1.0).contains(&self.transcoding.poster_position_fraction)
+                {
+                    bail!(
+                        "transcoding.poster_maximum_height must be positive and \
+                         transcoding.poster_position_fraction must be in [0, 1)"
+                    );
+                }
+            }
             let mut names = HashSet::new();
             for profile in &self.transcoding.profiles {
                 validate_component(&profile.name, "transcoding.profiles.name")?;
@@ -436,6 +452,13 @@ impl Config {
         if let Some(url) = self.player.hls_javascript_url.as_deref() {
             validate_absolute_http_url(url, "player.hls_javascript_url")?;
         }
+        if let Some(integrity) = self.player.hls_javascript_integrity.as_deref()
+            && !["sha256-", "sha384-", "sha512-"]
+                .iter()
+                .any(|algorithm| integrity.starts_with(algorithm))
+        {
+            bail!("player.hls_javascript_integrity must be a Subresource Integrity value");
+        }
         Ok(())
     }
 
@@ -445,6 +468,22 @@ impl Config {
             header
                 .parse::<axum::http::HeaderName>()
                 .context("protection.client_ip_header must be a valid header name")?;
+        }
+        if protection.trusted_proxies.is_empty()
+            && (protection.client_ip_header.is_some() || self.geolocation.country_header.is_some())
+        {
+            bail!(
+                "protection.trusted_proxies must list the proxy networks when \
+                 protection.client_ip_header or geolocation.country_header is set"
+            );
+        }
+        if self.geolocation.reload_interval_seconds == 0 {
+            bail!("geolocation.reload_interval_seconds must be positive");
+        }
+        if protection.api_requests_per_second > 0
+            && protection.api_request_burst < protection.api_requests_per_second
+        {
+            bail!("protection.api_request_burst must be at least api_requests_per_second");
         }
         if protection.stream_requests_per_second > 0
             && protection.stream_request_burst < protection.stream_requests_per_second
@@ -485,6 +524,53 @@ impl Config {
         }
         Ok(())
     }
+
+    fn validate_monetization(&self) -> anyhow::Result<()> {
+        let monetization = &self.monetization;
+        if !monetization.enabled {
+            return Ok(());
+        }
+        if !self.analytics.enabled {
+            bail!("monetization requires analytics.enabled");
+        }
+        if monetization.currency.len() != 3
+            || !monetization
+                .currency
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase())
+        {
+            bail!("monetization.currency must be an ISO 4217 code such as USD");
+        }
+        if monetization.default_revenue_share_bps > 10_000 {
+            bail!("monetization.default_revenue_share_bps cannot exceed 10000");
+        }
+        if monetization.hold_days < 0
+            || monetization.minimum_payout_micros <= 0
+            || monetization.viewable_seconds == 0
+            || monetization.ad_load_timeout_seconds == 0
+            || monetization.impression_ttl_seconds <= monetization.viewable_seconds
+            || monetization.maximum_billable_impressions_per_viewer <= 0
+            || monetization.maximum_billable_impressions_per_network <= 0
+        {
+            bail!("monetization payout, timing, and cap settings are invalid");
+        }
+        if monetization.payout_methods.is_empty()
+            || monetization
+                .payout_methods
+                .iter()
+                .any(|method| method.trim().is_empty())
+        {
+            bail!("monetization.payout_methods must list at least one method");
+        }
+        if let Some(url) = monetization.terms_url.as_deref() {
+            validate_absolute_http_url(url, "monetization.terms_url")?;
+        }
+        Ok(())
+    }
+}
+
+fn is_positive_fraction(value: f64) -> bool {
+    value > 0.0 && value <= 1.0
 }
 
 fn validate_hex_color(value: &str, field: &str) -> anyhow::Result<()> {

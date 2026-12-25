@@ -6,29 +6,31 @@ mod sessions;
 use std::sync::Arc;
 
 use hmac::{Hmac, KeyInit, Mac};
+use jiff::Timestamp;
 use sha2::Sha256;
 use sqlx::SqlitePool;
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
 
-use crate::config::{BrowserAuthConfig, SecurityConfig};
+pub use playback::PlaybackTokenKind;
+
+use crate::{
+    config::{BrowserAuthConfig, SecurityConfig},
+    error::AppError,
+    util::time::{format_timestamp, parse_timestamp},
+};
 
 type HmacSha256 = Hmac<Sha256>;
 
-#[derive(Clone)]
+/// Last-use times are informational; writing them on every request would turn
+/// reads into database writes.
+const LAST_USED_RESOLUTION_SECONDS: i64 = 60;
+
+#[derive(Clone, Debug)]
 pub struct AuthService {
     pool: SqlitePool,
     security: Arc<SecurityConfig>,
     browser: Arc<BrowserAuthConfig>,
-}
-
-#[derive(Debug)]
-pub(crate) struct PreparedApiKey {
-    pub(crate) database_id: String,
-    pub(crate) key_id: String,
-    pub(crate) name: String,
-    pub(crate) api_key: String,
-    pub(crate) secret_hash: String,
-    pub(crate) created_at: String,
 }
 
 #[derive(Clone, Debug)]
@@ -55,14 +57,27 @@ impl AuthService {
     }
 }
 
-fn keyed_hash(key: &[u8], purpose: &[u8], value: &str) -> anyhow::Result<String> {
-    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key)?;
+/// Keyed HMAC-SHA-256 with domain separation by `purpose`.
+pub fn keyed_hash(key: &[u8], purpose: &[u8], value: &str) -> Result<String, AppError> {
+    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key).map_err(AppError::internal)?;
     mac.update(purpose);
     mac.update(&[0]);
     mac.update(value.as_bytes());
     Ok(hex::encode(mac.finalize().into_bytes()))
 }
 
-fn now() -> String {
-    chrono::Utc::now().to_rfc3339()
+/// 244 bits of randomness as hexadecimal text.
+fn random_token() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+/// Returns the value to store when a last-use time is worth refreshing.
+fn refreshed_last_use(previous: Option<&str>, now: Timestamp) -> Result<Option<String>, AppError> {
+    let stale = match previous {
+        Some(previous) => {
+            now.duration_since(parse_timestamp(previous)?).as_secs() >= LAST_USED_RESOLUTION_SECONDS
+        }
+        None => true,
+    };
+    Ok(stale.then(|| format_timestamp(now)))
 }

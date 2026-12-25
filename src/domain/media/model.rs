@@ -21,12 +21,20 @@ pub struct Media {
     pub description: String,
     pub visibility: String,
     pub status: String,
+    /// Whether ads may run on this media when its owner is monetized.
+    pub ads_enabled: bool,
     pub duration_ms: Option<i64>,
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub video_codec: Option<String>,
     pub audio_codec: Option<String>,
     pub error_message: Option<String>,
+    /// Authenticated API URL of the generated still image.
+    pub poster_url: Option<String>,
+    /// Public player page.
+    pub watch_url: String,
+    /// Player page for third-party frames; `null` for private media.
+    pub embed_url: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub published_at: Option<String>,

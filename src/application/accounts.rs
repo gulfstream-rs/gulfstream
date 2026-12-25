@@ -1,15 +1,29 @@
 use axum::http::HeaderMap;
-use chrono::Utc;
 use serde::Deserialize;
-use sqlx::Row;
+use sqlx::{Row, sqlite::SqliteRow};
 use uuid::Uuid;
 
 use crate::{
     config::RegistrationMode,
-    domain::account::{Account, ApiKeySummary, AuthenticatedAccount, IssuedApiKey},
+    domain::{
+        account::{
+            Account, AccountRole, AccountStatus, ApiKeySummary, AuthenticatedAccount,
+            AuthenticationMethod, IssuedApiKey,
+        },
+        monetization::MonetizationStatus,
+    },
     error::AppError,
     state::AppState,
+    util::time::now_text,
 };
+
+/// Columns of [`Account`]; append `WHERE` and friends.
+pub const SELECT_ACCOUNT: &str = "SELECT accounts.id, accounts.email, accounts.display_name, \
+        accounts.role, accounts.status, accounts.monetization_status, \
+        accounts.storage_quota_bytes, accounts.created_at, accounts.updated_at, \
+        (SELECT COALESCE(SUM(storage_bytes), 0) FROM media_files \
+         WHERE media_files.account_id = accounts.id) AS storage_used_bytes \
+     FROM accounts";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,6 +37,13 @@ pub struct RegisterAccount {
 #[serde(deny_unknown_fields)]
 pub struct UpdateAccount {
     pub display_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangePassword {
+    pub current_password: String,
+    pub new_password: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -49,41 +70,41 @@ pub async fn register(
     validate_password(state, &request.password)?;
     let password_hash = state.auth.hash_account_password(&request.password).await?;
     let id = Uuid::new_v4().to_string();
-    let timestamp = now();
-    let quota =
-        i64::try_from(state.config.registration.default_storage_quota_bytes).map_err(|_| {
-            AppError::BadRequest("configured account quota exceeds SQLite integer range".to_owned())
-        })?;
-    let account_insert = sqlx::query(
+    let timestamp = now_text();
+    let quota = i64::try_from(state.config.registration.default_storage_quota_bytes)
+        .map_err(AppError::internal)?;
+    sqlx::query(
         "INSERT INTO accounts \
          (id, email, display_name, password_hash, status, storage_quota_bytes, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, 'active', ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&email)
     .bind(&display_name)
     .bind(password_hash)
+    .bind(AccountStatus::Active.as_str())
     .bind(quota)
     .bind(&timestamp)
     .bind(&timestamp)
     .execute(&state.pool)
-    .await;
-    if let Err(error) = account_insert {
+    .await
+    .map_err(|error| {
         if error
             .as_database_error()
-            .is_some_and(|database_error| database_error.is_unique_violation())
+            .is_some_and(|database| database.is_unique_violation())
         {
-            return Err(AppError::Conflict(
-                "an account with this email already exists".to_owned(),
-            ));
+            AppError::Conflict("an account with this email already exists".to_owned())
+        } else {
+            error.into()
         }
-        return Err(error.into());
-    }
+    })?;
     Ok(Account {
         id,
         email,
         display_name,
-        status: "active".to_owned(),
+        role: AccountRole::Member.to_string(),
+        status: AccountStatus::Active.to_string(),
+        monetization_status: MonetizationStatus::Disabled.to_string(),
         storage_quota_bytes: quota,
         storage_used_bytes: 0,
         created_at: timestamp.clone(),
@@ -91,36 +112,30 @@ pub async fn register(
     })
 }
 
-pub async fn get_account(
-    state: &AppState,
-    authenticated: &AuthenticatedAccount,
-) -> Result<Account, AppError> {
-    get_account_by_id(state, &authenticated.account_id).await
-}
-
-pub async fn get_account_by_id(state: &AppState, account_id: &str) -> Result<Account, AppError> {
-    let row = sqlx::query(
-        "SELECT accounts.id, accounts.email, accounts.display_name, accounts.status, \
-                accounts.storage_quota_bytes, accounts.created_at, accounts.updated_at, \
-                COALESCE(SUM(CASE WHEN media_files.deleted_at IS NULL THEN media_files.storage_bytes ELSE 0 END), 0) \
-                    AS storage_used_bytes \
-         FROM accounts LEFT JOIN media_files ON media_files.account_id = accounts.id \
-         WHERE accounts.id = ? GROUP BY accounts.id",
-    )
+pub async fn get_account(state: &AppState, account_id: &str) -> Result<Account, AppError> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{SELECT_ACCOUNT} WHERE accounts.id = ?"
+    )))
     .bind(account_id)
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::NotFound("account not found".to_owned()))?;
-    Ok(Account {
+    Ok(account_from_row(&row))
+}
+
+pub fn account_from_row(row: &SqliteRow) -> Account {
+    Account {
         id: row.get("id"),
         email: row.get("email"),
         display_name: row.get("display_name"),
+        role: row.get("role"),
         status: row.get("status"),
+        monetization_status: row.get("monetization_status"),
         storage_quota_bytes: row.get("storage_quota_bytes"),
         storage_used_bytes: row.get("storage_used_bytes"),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
-    })
+    }
 }
 
 pub async fn update(
@@ -133,16 +148,55 @@ pub async fn update(
         "display_name",
         state.config.registration.maximum_display_name_bytes,
     )?;
-    let result = sqlx::query("UPDATE accounts SET display_name = ?, updated_at = ? WHERE id = ?")
+    sqlx::query("UPDATE accounts SET display_name = ?, updated_at = ? WHERE id = ?")
         .bind(display_name)
-        .bind(now())
+        .bind(now_text())
         .bind(&authenticated.account_id)
         .execute(&state.pool)
         .await?;
-    if result.rows_affected() != 1 {
-        return Err(AppError::NotFound("account not found".to_owned()));
+    get_account(state, &authenticated.account_id).await
+}
+
+/// Changes the password and signs out every other browser session.
+pub async fn change_password(
+    state: &AppState,
+    authenticated: &AuthenticatedAccount,
+    request: ChangePassword,
+) -> Result<(), AppError> {
+    let AuthenticationMethod::BrowserSession { session_id } = &authenticated.method else {
+        return Err(AppError::Forbidden(
+            "passwords can only be changed from a browser session".to_owned(),
+        ));
+    };
+    validate_password(state, &request.new_password)?;
+    let stored: String = sqlx::query_scalar("SELECT password_hash FROM accounts WHERE id = ?")
+        .bind(&authenticated.account_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if request.current_password.len() > state.config.browser_auth.maximum_password_bytes
+        || !state
+            .auth
+            .verify_account_password(&request.current_password, Some(&stored))
+            .await?
+    {
+        return Err(AppError::Forbidden(
+            "the current password is incorrect".to_owned(),
+        ));
     }
-    get_account(state, authenticated).await
+    let password_hash = state
+        .auth
+        .hash_account_password(&request.new_password)
+        .await?;
+    sqlx::query("UPDATE accounts SET password_hash = ?, updated_at = ? WHERE id = ?")
+        .bind(password_hash)
+        .bind(now_text())
+        .bind(&authenticated.account_id)
+        .execute(&state.pool)
+        .await?;
+    state
+        .auth
+        .revoke_other_sessions(&authenticated.account_id, Some(session_id))
+        .await
 }
 
 pub async fn list_api_keys(
@@ -178,16 +232,10 @@ pub async fn create_api_key(
         "name",
         state.config.registration.maximum_api_key_name_bytes,
     )?;
-    let (id, api_key, created_at) = state
+    state
         .auth
         .issue_api_key(&authenticated.account_id, &name)
-        .await?;
-    Ok(IssuedApiKey {
-        id,
-        name,
-        api_key,
-        created_at,
-    })
+        .await
 }
 
 pub async fn revoke_api_key(
@@ -198,7 +246,7 @@ pub async fn revoke_api_key(
     let result = sqlx::query(
         "UPDATE api_keys SET revoked_at = ? WHERE id = ? AND account_id = ? AND revoked_at IS NULL",
     )
-    .bind(now())
+    .bind(now_text())
     .bind(api_key_id)
     .bind(&authenticated.account_id)
     .execute(&state.pool)
@@ -209,7 +257,7 @@ pub async fn revoke_api_key(
     Ok(())
 }
 
-pub(crate) fn normalized_email(value: &str, maximum_bytes: usize) -> Result<String, AppError> {
+pub fn normalized_email(value: &str, maximum_bytes: usize) -> Result<String, AppError> {
     let email = normalized_required(value, "email", maximum_bytes)?.to_lowercase();
     if !is_valid_email(&email) {
         return Err(AppError::BadRequest(
@@ -219,45 +267,12 @@ pub(crate) fn normalized_email(value: &str, maximum_bytes: usize) -> Result<Stri
     Ok(email)
 }
 
-fn authorize_registration(state: &AppState, headers: &HeaderMap) -> Result<(), AppError> {
-    match state.config.registration.mode {
-        RegistrationMode::Open => Ok(()),
-        RegistrationMode::Disabled => Err(AppError::Forbidden),
-        RegistrationMode::AdminToken => {
-            let supplied = headers
-                .get(state.config.registration.admin_header_name.as_str())
-                .and_then(|value| value.to_str().ok())
-                .ok_or(AppError::Forbidden)?;
-            let expected = state
-                .config
-                .registration
-                .admin_token
-                .as_deref()
-                .ok_or(AppError::Forbidden)?;
-            if state.auth.admin_token_matches(expected, supplied) {
-                Ok(())
-            } else {
-                Err(AppError::Forbidden)
-            }
-        }
-    }
-}
-
-fn validate_password(state: &AppState, password: &str) -> Result<(), AppError> {
-    let length = password.len();
-    if length < state.config.browser_auth.minimum_password_bytes
-        || length > state.config.browser_auth.maximum_password_bytes
-    {
-        return Err(AppError::BadRequest(format!(
-            "password must contain between {} and {} bytes",
-            state.config.browser_auth.minimum_password_bytes,
-            state.config.browser_auth.maximum_password_bytes
-        )));
-    }
-    Ok(())
-}
-
-fn normalized_required(value: &str, field: &str, maximum_bytes: usize) -> Result<String, AppError> {
+/// Trims a required text and enforces its byte limit.
+pub fn normalized_required(
+    value: &str,
+    field: &str,
+    maximum_bytes: usize,
+) -> Result<String, AppError> {
     let normalized = value.trim();
     if normalized.is_empty() {
         return Err(AppError::BadRequest(format!("{field} is required")));
@@ -268,6 +283,42 @@ fn normalized_required(value: &str, field: &str, maximum_bytes: usize) -> Result
         )));
     }
     Ok(normalized.to_owned())
+}
+
+fn authorize_registration(state: &AppState, headers: &HeaderMap) -> Result<(), AppError> {
+    let registration = &state.config.registration;
+    match registration.mode {
+        RegistrationMode::Open => Ok(()),
+        RegistrationMode::Disabled => {
+            Err(AppError::Forbidden("registration is disabled".to_owned()))
+        }
+        RegistrationMode::AdminToken => {
+            let supplied = headers
+                .get(registration.admin_header_name.as_str())
+                .and_then(|value| value.to_str().ok());
+            match (registration.admin_token.as_deref(), supplied) {
+                (Some(expected), Some(supplied))
+                    if state.auth.admin_token_matches(expected, supplied) =>
+                {
+                    Ok(())
+                }
+                _ => Err(AppError::Forbidden(
+                    "a valid registration token is required".to_owned(),
+                )),
+            }
+        }
+    }
+}
+
+fn validate_password(state: &AppState, password: &str) -> Result<(), AppError> {
+    let limits = &state.config.browser_auth;
+    if !(limits.minimum_password_bytes..=limits.maximum_password_bytes).contains(&password.len()) {
+        return Err(AppError::BadRequest(format!(
+            "password must contain between {} and {} bytes",
+            limits.minimum_password_bytes, limits.maximum_password_bytes
+        )));
+    }
+    Ok(())
 }
 
 fn is_valid_email(value: &str) -> bool {
@@ -286,8 +337,4 @@ fn is_valid_email(value: &str) -> bool {
         && !domain.starts_with('.')
         && !domain.ends_with('.')
         && !domain.contains("..")
-}
-
-fn now() -> String {
-    Utc::now().to_rfc3339()
 }

@@ -1,36 +1,63 @@
 # Analytics
 
-Analytics are derived from persisted playback activity, not generated sample data.
+Every number comes from real playback. There are no estimates and no sampling.
 
-## Metrics
+## What is counted
 
-- **Views**: first accepted `play` event for a playback session.
-- **Unique viewers**: exact per-account, per-media, per-day deduplication using a keyed visitor hash.
-- **Play starts**: first play transition.
-- **Completed views**: first completion transition.
-- **Watch time**: accepted heartbeat deltas, bounded by the configured maximum.
-- **Bytes served**: bytes actually emitted by source, playlist, and segment response streams.
-- **Qualified views**: sessions whose server-measured watch time reached `analytics.qualified_view_seconds` (default 30 s) or `qualified_view_minimum_fraction` of shorter videos, counted once per viewer, media, and day. This is the unit intended for monetization; see [Monetization](/guide/monetization).
-- **Countries**: views, qualified views, and watch time per ISO country code (`ZZ` = unknown).
+| Metric | Meaning |
+| --- | --- |
+| Views | playbacks that really started; opening the page is not a view |
+| Unique viewers | different people in the selected period |
+| Watch time | measured by the server; it can never grow faster than the clock |
+| Qualified views | at least `qualified_view_seconds` watched, or `qualified_view_minimum_fraction` of a shorter video; once per viewer, video and day |
+| Completed | the end was reached after watching at least `completed_view_minimum_fraction` |
+| Traffic | bytes actually sent |
 
-The player creates a playback session when the watch page is opened, but that alone does not count as a view. Events are serialized per session so duplicate play/completion transitions are not double-counted.
+Each view also has a country, a kind of device, the site it came from, and the player it used: the watch page or an embed.
+
+## What is left out
+
+- Your own views while you are signed in. Set `analytics.count_owner_views` to include them.
+- Bots, link previews and monitoring tools listed in `analytics.excluded_user_agents`.
+
+They can still watch, but neither statistics nor ads notice them.
 
 ## Countries
 
-The country is resolved once, when a playback session starts, and only the two-letter code is stored. Sources, in order:
+Without further setup every country is unknown (`ZZ`). There are two sources, and you can use both:
 
-1. A trusted CDN header named by `geolocation.country_header` (for example Cloudflare `CF-IPCountry`).
-2. A local MaxMind DB file at `geolocation.database_path`. Free options:
-   - [DB-IP IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite) — CC BY 4.0, no account, monthly; attribution ("IP Geolocation by DB-IP") is required.
-   - [MaxMind GeoLite2 Country](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data) — free account and license key, GeoLite2 EULA; databases must be refreshed within 30 days of a new release.
-   - [IPinfo Lite](https://ipinfo.io/lite) — CC BY-SA 4.0, free token, country and ASN.
+**A header of your CDN.** Set `geolocation.country_header`, for example `cf-ipcountry`. It is trusted only from the networks in `protection.trusted_proxies`, so visitors cannot invent a country.
 
-Download the `.mmdb` file monthly (cron or `geoipupdate` for GeoLite2) and restart Gulfstream to load the new file. Country accuracy for these databases is typically above 98 %. VPN and proxy traffic is attributed to the exit country.
+**A local database.** Download a country file in MaxMind DB format and set `geolocation.database_path`:
 
-## Queries
+- [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-lite): no account needed, requires attribution
+- [MaxMind GeoLite2 Country](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data): free account
+- [IPinfo Lite](https://ipinfo.io/lite): free account, requires attribution
 
-The summary, time-series, and countries endpoints accept optional `from`, `to`, and `media_id` parameters. Reporting length is bounded by configuration. Daily time series include zero-value dates for convenient charting.
+Replace the file whenever a new version appears. The server notices it within `reload_interval_seconds`, no restart needed.
 
-## Retention
+::: warning Behind a proxy
+Set `protection.trusted_proxies` and `client_ip_header`. Otherwise the server sees the address of the proxy, and every viewer has the same country.
+:::
 
-Raw events and old playback sessions have independent retention periods. Daily aggregates and exact daily unique counts remain available after raw-data cleanup. Set a retention period to zero to retain that class indefinitely.
+## Privacy
+
+IP addresses are never stored. Viewers are told apart by a keyed hash of a random cookie. Embedded players on other sites often get no cookie; there the hash is built from address and browser and changes every day. Only the host of the referring page is kept, never its full address.
+
+Single events and sessions are deleted after `raw_event_retention_days` and `playback_session_retention_days`. The daily totals remain.
+
+## Get the numbers
+
+```bash
+curl "$URL/api/v1/analytics/breakdown?dimension=country&from=2026-12-01&to=2026-12-31" \
+  -H "Authorization: Bearer $KEY"
+```
+
+| Endpoint | Answers |
+| --- | --- |
+| `/analytics/summary` | totals of a period |
+| `/analytics/time-series` | one point per day, including days without views |
+| `/analytics/breakdown` | `dimension`: `country`, `device`, `referrer` or `surface` |
+| `/analytics/top-media` | most watched videos |
+
+All of them accept `from` and `to`; all but the last one also accept `media_id`. Days are UTC days.

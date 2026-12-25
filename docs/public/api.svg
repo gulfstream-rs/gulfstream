@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 310" role="img" aria-labelledby="t d">
+<title id="t">Upload a video with the API</title>
+<desc id="d">A terminal sends a file with curl, receives 202 Accepted and polls the video until its status is ready.</desc>
+<style>
+  svg { --card: #fff; --panel: #f6f8f8; --line: #d5dfde; --text: #10201f; --muted: #51635f; --teal: #0b7d88; --coral: #ff6a4d; --amber: #ffb02e; --mint: #12b5b0; }
+  @media (prefers-color-scheme: dark) { svg { --card: #131c20; --panel: #0b1215; --line: #2b3a40; --text: #e8f0f0; --muted: #9aacae; --teal: #2fd0c8; } }
+  text { font: 500 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: var(--text); }
+  .b { font-weight: 700; } .m { fill: var(--muted); font-size: 13px; } .c { text-anchor: middle; } .e { text-anchor: end; } .w { fill: #fff; }
+  .panel { fill: var(--panel); } .card { fill: var(--card); stroke: var(--line); }
+  .icon { fill: none; stroke: var(--teal); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .track { fill: none; stroke: var(--line); stroke-width: 2; }
+  .flow { fill: none; stroke-width: 7; stroke-linecap: round; stroke-dasharray: 0.1 26; animation: flow 1.3s linear infinite; }
+  @keyframes flow { to { stroke-dashoffset: -26.1; } }
+
+  .mono { font: 500 15px ui-monospace, "SF Mono", Menlo, Consolas, monospace; } .p { fill: #e8f0f0; } .k { fill: #ffb02e; } .g { fill: #58d39b; }
+  .l0, .l1, .l2, .l3, .l4, .st1, .st2, .st3 { animation: 10s steps(1) infinite both; }
+  .l0 { animation-name: l0; } @keyframes l0 { 0% { opacity: 0; } 3%, 100% { opacity: 1; } }
+  .l1 { animation-name: l1; } @keyframes l1 { 0% { opacity: 0; } 8%, 100% { opacity: 1; } }
+  .l2 { animation-name: l2; } @keyframes l2 { 0% { opacity: 0; } 13%, 100% { opacity: 1; } }
+  .l3 { animation-name: l3; } @keyframes l3 { 0% { opacity: 0; } 24%, 100% { opacity: 1; } }
+  .l4 { animation-name: l4; } @keyframes l4 { 0% { opacity: 0; } 36%, 100% { opacity: 1; } }
+  .st1 { animation-name: st1; } @keyframes st1 { 0% { opacity: 0; } 42% { opacity: 1; } 54%, 100% { opacity: 0; } }
+  .st2 { animation-name: st2; } @keyframes st2 { 0% { opacity: 0; } 54% { opacity: 1; } 70%, 100% { opacity: 0; } }
+  .st3 { animation-name: st3; } @keyframes st3 { 0% { opacity: 0; } 70%, 100% { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .st1, .st2 { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+<rect class="panel" width="760" height="310" rx="20"/>
+<rect x="20" y="20" width="720" height="270" rx="16" fill="#0b1215"/><circle cx="44" cy="44" r="6" fill="#ff6a4d"/><circle cx="64" cy="44" r="6" fill="#ffb02e"/><circle cx="84" cy="44" r="6" fill="#12b5b0"/>
+<text class="mono p l0" x="44" y="88" xml:space="preserve">$ curl -H &quot;Authorization: Bearer $KEY&quot; \</text><text class="mono p l1" x="44" y="116" xml:space="preserve">    -H &quot;Idempotency-Key: launch-42&quot; \</text><text class="mono p l2" x="44" y="144" xml:space="preserve">    -F file=@trailer.mp4 $URL/api/v1/media</text><text class="mono k l3" x="44" y="172" xml:space="preserve">202 Accepted  {&quot;id&quot;: &quot;4d65…&quot;, &quot;status&quot;: &quot;queued&quot;}</text><text class="mono p l4" x="44" y="210" xml:space="preserve">$ curl -H &quot;Authorization: Bearer $KEY&quot; $URL/api/v1/media/4d65…</text>
+<text class="mono k st1" x="44" y="238">200 OK  {"status": "queued"}</text><text class="mono k st2" x="44" y="238">200 OK  {"status": "processing"}</text><text class="mono g st3" x="44" y="238">200 OK  {"status": "ready", "embed_url": "https://…"}</text>
+</svg>

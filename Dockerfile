@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.7
-ARG RUST_IMAGE=rust:1.97.1-bookworm@sha256:14bc9c5966e7b3a385794b3d5389a8765668342025fbcc7b2e3d2866ac4bd8c3
-ARG FFMPEG_IMAGE=mwader/static-ffmpeg:7.1.1@sha256:11a44711684c0b9f754c047dcd64235b8b52deab251bd0e0a86f22faa160749c
-ARG BUSYBOX_IMAGE=busybox:1.37.0-musl@sha256:fc6dddc4c44b1bfe37f41cae8e67d1693828e8f42a91862816d7953e2c9d3f23
-ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian12:nonroot@sha256:fccdbb0a547c14e23fcf4ce8ad62ca5d43b4faae8d22cd292f490fef9946c96e
+ARG RUST_IMAGE=rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d
+ARG FFMPEG_IMAGE=mwader/static-ffmpeg:9.1-1@sha256:52d9dd0ea1d6521e6205634f27bb187860b1c5a4bb8f7f1279aded27184ae138
+ARG BUSYBOX_IMAGE=busybox:1.38.0-musl@sha256:d08c8fa1bd2ff48a2e28bab531d5076edf66eed42730a526557206210ebe529c
+ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 
 FROM ${FFMPEG_IMAGE} AS media-tools
 FROM ${BUSYBOX_IMAGE} AS busybox
@@ -10,7 +10,7 @@ FROM ${BUSYBOX_IMAGE} AS busybox
 FROM ${RUST_IMAGE} AS builder
 WORKDIR /build
 
-COPY Cargo.toml rust-toolchain.toml README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md LICENSE ./
+COPY Cargo.toml Cargo.lock rust-toolchain.toml README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md LICENSE ./
 COPY migrations ./migrations
 COPY src ./src
 COPY templates ./templates
@@ -19,7 +19,7 @@ COPY openapi.yaml ./openapi.yaml
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/build/target,sharing=locked \
-    cargo build --release \
+    cargo build --release --locked \
     && cp /build/target/release/gulfstream /tmp/gulfstream \
     && mkdir -p /tmp/runtime-data/storage /tmp/runtime-data/tmp
 

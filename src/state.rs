@@ -5,6 +5,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    application::delivery::DeliveryLedger,
     auth::AuthService,
     config::Config,
     infrastructure::{geolocation::Geolocation, protection::Protection, storage::Storage},
@@ -22,4 +23,6 @@ pub struct AppState {
     pub web_template: Arc<String>,
     pub protection: Arc<Protection>,
     pub geolocation: Arc<Geolocation>,
+    /// Served bytes not yet written to the database.
+    pub delivery: Arc<DeliveryLedger>,
 }

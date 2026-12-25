@@ -15,14 +15,15 @@ pub struct SetCookie<'a> {
 
 #[must_use]
 pub fn read(headers: &HeaderMap, name: &str) -> Option<String> {
+    // HTTP/2 clients may split cookies into several header fields.
     headers
-        .get(header::COOKIE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|cookies| {
-            cookies.split(';').find_map(|cookie| {
-                let (cookie_name, value) = cookie.trim().split_once('=')?;
-                (cookie_name == name).then(|| value.to_owned())
-            })
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .find_map(|cookie| {
+            let (cookie_name, value) = cookie.trim().split_once('=')?;
+            (cookie_name == name).then(|| value.to_owned())
         })
 }
 

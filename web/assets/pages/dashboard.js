@@ -1,133 +1,85 @@
-import { currentSession, request } from '../core/api.js';
-import { config, mediaPage } from '../core/config.js';
-import { replaceContent, setPage } from '../core/dom.js';
+import { cachedSession, request } from '../core/api.js';
+import { config, withQuery } from '../core/config.js';
+import { query, renderPage } from '../core/dom.js';
+import { formatBytes, formatCompact, formatMoney, formatNumber, formatPercent, formatWatchTime } from '../core/format.js';
 import { html } from '../core/html.js';
-import { formatBytes, formatDate, formatDuration, formatNumber, formatWatchTime, percent } from '../core/format.js';
-import { barChart } from '../components/chart.js';
-import { badge, balancedGrid, emptyState, metricCard, metricGrid, progressBar, statusBreakdown } from '../components/data.js';
+import { areaChart } from '../components/chart.js';
 import { icon } from '../components/icon.js';
-import { pageHeader, sectionHeading } from '../components/layout.js';
-import { autoRefresh, liveIndicator } from '../components/refresh.js';
+import { mediaCard } from '../components/media.js';
+import { autoRefresh } from '../components/refresh.js';
+import { emptyState, pageHeader, section, stats } from '../components/ui.js';
 
-const RECENT_COUNT = 5;
+const RECENT = 6;
+const { api, routes } = config;
 
-function quickActions() {
-  const actions = [
-    ['upload', config.routes.upload, 'Upload video', 'Send a file or import from a URL.'],
-    ['media', config.routes.media, 'Media library', 'Search, edit, play, and share.'],
-    ['jobs', config.routes.jobs, 'Processing queue', 'Track conversions and retries.'],
-    ['analytics', config.routes.analytics, 'Audience analytics', 'Views, countries, delivery.'],
-  ];
-  return balancedGrid(actions.map(([iconName, href, title, text]) => html`<a class="quick-action" href="${href}">
-    <span class="quick-action-icon">${icon(iconName)}</span>
-    <span><strong>${title}</strong><span>${text}</span></span>
-  </a>`), 'quick-actions');
+const count = (items, ...statuses) => items.filter((item) => statuses.includes(item.status)).reduce((sum, item) => sum + item.count, 0);
+
+function earningsPanel(profile) {
+  if (!profile) return null;
+  const actions = html`<a href="${routes.monetization}">Open earnings</a>`;
+  if (profile.status === 'approved') {
+    return section('Earnings', html`<dl class="balance"><dt>Available now</dt><dd>${formatMoney(profile.balance.available_micros, profile.program.currency)}</dd></dl><p class="muted">${formatMoney(profile.balance.pending_micros, profile.program.currency)} more is on hold for ${profile.program.hold_days} days after it is earned.</p>`, { actions });
+  }
+  if (profile.status === 'pending') return section('Earnings', html`<p class="muted">Your application is being reviewed.</p>`, { actions });
+  return section('Earn with your videos', html`<p class="muted">Show ads in your videos and keep ${profile.revenue_share_bps / 100}% of the revenue.</p><a class="button button-primary" href="${routes.monetization}">See how it works</a>`);
 }
 
-function recentMedia(items) {
-  const body = items?.length
-    ? html`<div class="recent-list">${items.map((media) => html`<a class="recent-item" href="${mediaPage(media.id)}">
-        <span class="recent-thumb">${icon('media')}</span>
-        <span style="min-width:0"><span class="recent-title">${media.title}</span><span class="recent-meta">${formatDate(media.created_at)}${media.duration_ms != null && ` · ${formatDuration(media.duration_ms)}`}</span></span>
-        ${badge(media.status)}
-      </a>`)}</div>`
-    : html`<div class="card-body">${emptyState('No videos yet', 'Upload your first video to get started.', { action: html`<a class="button button-primary" href="${config.routes.upload}">${icon('upload', 'icon-sm')}Upload video</a>` })}</div>`;
-  return html`<section class="card">
-    <header class="card-header card-header-flush"><div><h2>Recent uploads</h2><p>Latest additions to your library.</p></div><a class="button button-ghost button-sm" href="${config.routes.media}">View all${icon('chevron-right', 'icon-sm')}</a></header>
-    ${body}
-  </section>`;
-}
-
-/** "Last 30 days" style label for an inclusive ISO date range. */
-function periodLabel(from, to) {
-  const days = Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1;
-  return Number.isFinite(days) && days > 0 ? `Last ${days} day${days === 1 ? '' : 's'}` : `${from} – ${to}`;
-}
-
-function audienceCard(series) {
-  if (!series) return null;
-  const total = series.points.reduce((sum, point) => sum + Number(point.views || 0), 0);
-  return html`<section class="card">
-    <header class="card-header card-header-flush"><div><h2>Views by day</h2><p title="${series.from} – ${series.to}">${periodLabel(series.from, series.to)} · ${formatNumber(total)} view${total === 1 ? '' : 's'}</p></div><a class="button button-ghost button-sm" href="${config.routes.analytics}">Analytics${icon('chevron-right', 'icon-sm')}</a></header>
-    <div class="card-body">${barChart(series.points, 'views', 'views')}</div>
-  </section>`;
-}
-
-function storageCard(account) {
-  const used = percent(account.storage_used_bytes, account.storage_quota_bytes);
-  return html`<section class="card"><div class="card-body storage-meter">
-    <div class="metric-label">${icon('storage')}Storage</div>
-    <div class="storage-meter-figures"><strong>${formatBytes(account.storage_used_bytes)}</strong><span class="muted">of ${formatBytes(account.storage_quota_bytes)} · ${used.toFixed(1)}%</span></div>
-    ${progressBar(account.storage_used_bytes, account.storage_quota_bytes, 'Storage used')}
-    <div class="storage-meter-footer"><span>${formatBytes(Math.max(0, account.storage_quota_bytes - account.storage_used_bytes))} available</span><a href="${config.routes.media}">Manage media${icon('chevron-right', 'icon-sm')}</a></div>
-  </div></section>`;
-}
-
-function libraryCard(dashboard) {
-  return html`<section class="card"><div class="card-body library-summary">
-    <div class="library-row">
-      <div class="metric-label">${icon('media')}Media</div>
-      <strong class="library-count">${formatNumber(dashboard.media_total)}</strong>
-      ${statusBreakdown(dashboard.media_by_status)}
-    </div>
-    <div class="library-row">
-      <div class="metric-label">${icon('jobs')}Processing jobs</div>
-      <strong class="library-count">${formatNumber(dashboard.jobs_total)}</strong>
-      ${statusBreakdown(dashboard.jobs_by_status)}
-    </div>
-  </div></section>`;
-}
-
-function kpis(dashboard) {
-  const { analytics } = dashboard;
-  const period = periodLabel(dashboard.analytics_from, dashboard.analytics_to);
-  const perView = analytics.views > 0 ? analytics.watch_time_ms / analytics.views : 0;
-  const bytesPerView = analytics.views > 0 ? analytics.bytes_served / analytics.views : 0;
-  return metricGrid([
-    metricCard('Views', formatNumber(analytics.views), { iconName: 'eye', detail: period, emphasis: true }),
-    metricCard('Unique viewers', formatNumber(analytics.unique_viewers), { iconName: 'users', detail: `${formatNumber(analytics.qualified_views)} qualified views` }),
-    metricCard('Watch time', formatWatchTime(analytics.watch_time_ms), { iconName: 'clock', detail: `${formatWatchTime(perView)} per view` }),
-    metricCard('Data delivered', formatBytes(analytics.bytes_served), { iconName: 'transfer', detail: `${formatBytes(bytesPerView)} per view` }),
-  ], { label: 'Audience summary' });
-}
-
-function content(dashboard, recent, series) {
-  return html`${kpis(dashboard)}
-    <div class="split page-section-tight">
-      <div class="stack">
-        ${audienceCard(series)}
-        ${recentMedia(recent)}
-      </div>
-      <div class="stack split-aside">
-        ${storageCard(dashboard.account)}
-        ${libraryCard(dashboard)}
-      </div>
-    </div>
-    <section class="page-section">${sectionHeading('Quick actions')}${quickActions()}</section>`;
+function storagePanel(account) {
+  const { storage_used_bytes: used, storage_quota_bytes: quota } = account;
+  return section('Storage', html`<p><strong>${formatBytes(used)}</strong> <span class="muted">of ${formatBytes(quota)} used (${formatPercent(used, quota, 1)})</span></p><progress value="${used}" max="${quota}" aria-label="Storage used"></progress>`);
 }
 
 async function load() {
-  const [dashboard, recent] = await Promise.all([
-    request(config.api.dashboard),
-    request(`${config.api.media}?page=1&page_size=${RECENT_COUNT}`).then((result) => result.items).catch(() => []),
+  const dashboard = await request(api.dashboard);
+  const { analytics_from: from, analytics_to: to } = dashboard;
+  const [recent, series, profile] = await Promise.all([
+    request(withQuery(api.media, { page_size: RECENT })),
+    request(withQuery(api.analytics_time_series, { from, to })),
+    config.monetization ? request(api.monetization) : null,
   ]);
-  // The chart covers the same window as the dashboard totals; it is optional.
-  const series = config.features.analytics
-    ? await request(`${config.api.analytics_time_series}?from=${dashboard.analytics_from}&to=${dashboard.analytics_to}`).catch(() => null)
-    : null;
-  return { dashboard, recent, series };
+  return { dashboard, recent, series, profile };
 }
 
-export async function renderDashboard() {
-  const session = await currentSession();
-  const { dashboard, recent, series } = await load();
-  const name = dashboard.account.display_name || session.account.display_name;
-  setPage(html`${pageHeader(`Welcome back, ${name}`, 'Your library, processing pipeline, and audience at a glance.', {
-    meta: liveIndicator(config.presentation.dashboard_refresh_seconds),
-  })}<div id="dashboard-content">${content(dashboard, recent, series)}</div>`, 'Dashboard');
+function show({ dashboard, recent, series, profile }) {
+  const { account, analytics } = dashboard;
+  const active = count(dashboard.media_by_status, 'importing', 'queued', 'processing');
+  const failed = count(dashboard.media_by_status, 'failed');
+  const uploadButton = html`<a class="button button-primary" href="${routes.upload}">${icon('upload')}Upload video</a>`;
 
-  autoRefresh(async () => {
-    const next = await load();
-    replaceContent(document.querySelector('#dashboard-content'), content(next.dashboard, next.recent, next.series));
-  }, config.presentation.dashboard_refresh_seconds);
+  if (dashboard.media_total === 0) {
+    renderPage(html`<div class="page">${pageHeader(`Welcome, ${account.display_name}`)}<section class="panel">${emptyState('upload', 'Upload your first video', 'It is prepared for every screen size automatically. Then share a link or place the player on your site.', uploadButton)}</section>${earningsPanel(profile)}</div>`);
+    return;
+  }
+
+  renderPage(html`<div class="page">
+    ${pageHeader(`Hello, ${account.display_name}`, { actions: html`<a class="button button-primary wide-only" href="${routes.upload}">${icon('upload')}Upload video</a>` })}
+    ${section(`Views in the last ${series.points.length} days`, html`
+      <div class="chart-box" data-chart></div>
+      ${stats([
+        { label: 'Views', value: formatCompact(analytics.views) },
+        { label: 'Unique viewers', value: formatCompact(analytics.unique_viewers) },
+        { label: 'Watch time', value: formatWatchTime(analytics.watch_time_ms) },
+        { label: 'Watched to the end', value: formatPercent(analytics.completed_views, analytics.play_starts) },
+      ])}`, { actions: html`<a href="${routes.analytics}">Open analytics</a>` })}
+    <div class="columns">${earningsPanel(profile)}${storagePanel(account)}</div>
+    ${section('Recent videos', html`<div class="media-grid">${recent.items.map(mediaCard)}</div>`, { actions: html`<span class="media-meta">
+      ${active > 0 && html`<a href="${routes.jobs}">${formatNumber(active)} processing</a>`}
+      ${failed > 0 && html`<a href="${withQuery(routes.media, { status: 'failed' })}">${formatNumber(failed)} failed</a>`}
+      <a href="${routes.media}">See all ${formatNumber(dashboard.media_total)}</a></span>` })}
+  </div>`);
+  areaChart(query('[data-chart]'), series.points.map((point) => ({ day: point.day, value: point.views })), { label: 'Views per day', format: formatCompact });
+}
+
+export default async function showDashboard() {
+  let snapshot = '';
+  const refresh = async () => {
+    const data = await load();
+    const next = JSON.stringify(data);
+    // Redrawing only on changes keeps scrolling and focus undisturbed.
+    if (next === snapshot) return;
+    snapshot = next;
+    show(data);
+  };
+  await refresh();
+  if (cachedSession()) autoRefresh(refresh, config.presentation.dashboard_refresh_seconds);
 }

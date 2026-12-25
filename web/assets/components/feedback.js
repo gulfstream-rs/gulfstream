@@ -1,75 +1,45 @@
-import { app } from '../core/dom.js';
+import { query } from '../core/dom.js';
 import { html } from '../core/html.js';
 import { icon } from './icon.js';
-import { pageHeader } from './layout.js';
 
-export function notice(message, tone = '') {
-  const toneClass = tone ? ` notice-${tone}` : '';
-  return html`<div class="notice${toneClass}"${tone === 'error' ? html` role="alert"` : ''}>${message}</div>`;
-}
+const TOAST_MS = 5000;
 
-export function setStatus(element, message, state = '') {
-  if (!element) return;
+export function toast(message, tone = 'info') {
+  const element = document.createElement('p');
+  element.className = 'toast';
+  element.dataset.tone = tone;
   element.textContent = message;
-  if (state) element.dataset.state = state;
-  else delete element.dataset.state;
+  query('#toasts').append(element);
+  window.setTimeout(() => element.remove(), TOAST_MS);
 }
 
-/** Disables a button and swaps its content for a spinner + label while busy. */
-export function setBusy(button, busy, label = 'Working…') {
-  if (!button) return;
-  if (busy) {
-    if (button.dataset.busy) return;
-    button.dataset.busy = 'true';
-    button.dataset.originalHtml = button.innerHTML;
-    button.innerHTML = String(html`<span class="spinner" aria-hidden="true"></span><span>${label}</span>`);
-    button.disabled = true;
-  } else {
-    if (button.dataset.originalHtml != null) button.innerHTML = button.dataset.originalHtml;
+/** Disables a button while `action` runs. */
+export async function withBusy(button, action) {
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  try {
+    return await action();
+  } finally {
     button.disabled = false;
-    delete button.dataset.busy;
-    delete button.dataset.originalHtml;
+    button.removeAttribute('aria-busy');
   }
 }
 
-export function toast(message, tone = 'success') {
-  const region = document.querySelector('#toast-region');
-  if (!region) return;
-  const node = document.createElement('div');
-  node.className = 'toast';
-  node.dataset.tone = tone;
-  node.setAttribute('role', tone === 'error' ? 'alert' : 'status');
-  node.textContent = message;
-  region.append(node);
-  window.setTimeout(() => node.remove(), tone === 'error' ? 7000 : 4500);
+/** Runs a button action and reports a failure as a toast. */
+export async function attempt(button, action) {
+  try {
+    await withBusy(button, action);
+    return true;
+  } catch (error) {
+    toast(error.message, 'bad');
+    return false;
+  }
 }
 
-export function announce(message) {
-  const region = document.querySelector('#live-region');
-  if (region) region.textContent = message;
+export function notice(content, tone = 'info') {
+  return html`<div class="notice" data-tone="${tone}"${tone === 'bad' && html` role="alert"`}>${icon(tone === 'info' ? 'info' : tone === 'ok' ? 'check' : 'alert')}<div>${content}</div></div>`;
 }
 
-export function confirmAction(title, message, confirmLabel = 'Confirm') {
-  const dialog = document.querySelector('#confirm-dialog');
-  if (!(dialog instanceof HTMLDialogElement)) return Promise.resolve(window.confirm(message));
-  dialog.querySelector('[data-dialog-title]').textContent = title;
-  dialog.querySelector('[data-dialog-message]').textContent = message;
-  const confirm = dialog.querySelector('[data-dialog-confirm]');
-  if (confirm) confirm.textContent = confirmLabel;
-  dialog.returnValue = '';
-  return new Promise((resolve) => {
-    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
-    dialog.showModal();
-  });
-}
-
-export function showFatal(error) {
-  const message = error instanceof Error ? error.message : String(error);
-  app.setAttribute('aria-busy', 'false');
-  app.innerHTML = String(html`${pageHeader('Something went wrong', 'This page could not be loaded.')}
-    ${notice(message, 'error')}
-    <div class="actions" style="margin-top: var(--space-5)">
-      <button class="button" type="button" data-reload>${icon('retry', 'icon-sm')}Try again</button>
-    </div>`);
-  app.querySelector('[data-reload]')?.addEventListener('click', () => window.location.reload());
+export function errorState(error) {
+  return html`<section class="empty">${icon('alert')}<h2>This page could not be loaded</h2><p>${error.message}</p>${error.requestId && html`<small>Request ${error.requestId}</small>`}<button class="button" type="button" data-reload>Try again</button></section>`;
 }

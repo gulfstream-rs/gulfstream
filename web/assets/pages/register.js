@@ -1,63 +1,38 @@
-import { currentSession, login, request } from '../core/api.js';
+import { login, request } from '../core/api.js';
 import { config } from '../core/config.js';
-import { query, setPage } from '../core/dom.js';
+import { query, renderPage } from '../core/dom.js';
 import { html } from '../core/html.js';
-import { notice, setBusy, setStatus } from '../components/feedback.js';
-import { field } from '../components/forms.js';
-import { authCard, signedInCard } from '../components/auth.js';
+import { submitForm } from '../components/dialog.js';
+import { emptyState, field } from '../components/ui.js';
 
-export async function renderRegister() {
-  const existing = await currentSession(false);
-  if (existing) {
-    setPage(signedInCard(existing), 'Create account');
+const { limits, registration, routes } = config;
+
+export default async function showRegister() {
+  if (registration.mode === 'disabled') {
+    renderPage(html`<div class="auth">${emptyState('account', 'Registration is closed', 'Ask the administrator of this server for an account.', html`<a class="button" href="${routes.login}">Sign in</a>`)}</div>`);
     return;
   }
-  const signIn = html`Already have an account? <a href="${config.routes.login}">Sign in</a>`;
-  if (config.registration.mode === 'disabled') {
-    setPage(authCard('Registration is closed', 'New accounts cannot be created on this server.', notice('Contact the server administrator for access.'), signIn), 'Create account');
-    return;
-  }
-
-  const { limits } = config;
-  const adminField = config.registration.mode === 'admin_token'
-    ? field('Registration token', html`<input name="admin_token" type="password" autocomplete="off" required>`, { hint: 'Provided by the server administrator.' })
-    : null;
-  setPage(authCard('Create account', 'Start uploading, streaming, and measuring video.', html`<form id="registration-form" class="form-grid" novalidate>
-      ${field('Display name', html`<input name="display_name" maxlength="${limits.maximum_display_name_bytes}" autocomplete="name" autofocus required>`)}
-      ${field('Email', html`<input name="email" type="email" inputmode="email" autocomplete="email" required>`)}
-      ${field('Password', html`<input name="password" type="password" autocomplete="new-password" minlength="${limits.minimum_password_bytes}" maxlength="${limits.maximum_password_bytes}" required>`, { hint: `At least ${limits.minimum_password_bytes} characters.` })}
-      ${adminField}
-      <p id="form-status" class="form-status" role="status" aria-live="polite"></p>
-      <button class="button button-primary button-lg button-block" type="submit">Create account</button>
-    </form>`, signIn), 'Create account');
-
-  const form = query('#registration-form');
-  form.addEventListener('submit', async (event) => {
+  renderPage(html`<div class="auth">
+    <header class="auth-header"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg><h1>Create your account</h1><p>${config.site.tagline}</p></header>
+    <form class="panel form" data-register>
+      ${field('Name', html`<input name="display_name" autocomplete="name" maxlength="${limits.maximum_display_name_bytes}" required autofocus>`)}
+      ${field('Email', html`<input name="email" type="email" autocomplete="username" required>`)}
+      ${field('Password', html`<input name="password" type="password" autocomplete="new-password" minlength="${limits.minimum_password_bytes}" maxlength="${limits.maximum_password_bytes}" required>`, `At least ${limits.minimum_password_bytes} characters.`)}
+      ${registration.mode === 'admin_token' && field('Registration token', html`<input name="token" type="password" autocomplete="off" required>`, 'You get it from the administrator of this server.')}
+      <p class="form-error" role="alert" hidden></p>
+      <button class="button button-primary" type="submit">Create account</button>
+    </form>
+    <p class="auth-footer">Already registered? <a href="${routes.login}">Sign in</a></p>
+  </div>`);
+  const form = query('[data-register]');
+  form.addEventListener('submit', (event) => {
     event.preventDefault();
-    const status = query('#form-status');
-    if (!form.reportValidity()) return;
-    const button = form.querySelector('button[type="submit"]');
-    const data = new FormData(form);
-    const headers = { 'content-type': 'application/json' };
-    if (config.registration.mode === 'admin_token') headers[config.registration.admin_header_name] = data.get('admin_token');
-    const email = String(data.get('email')).trim();
-    try {
-      setBusy(button, true, 'Creating account…');
-      setStatus(status, '');
-      await request(config.api.accounts, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          email,
-          display_name: String(data.get('display_name')).trim(),
-          password: data.get('password'),
-        }),
-      });
-      await login(email, data.get('password'));
-      window.location.assign(config.routes.dashboard);
-    } catch (error) {
-      setStatus(status, error.message, 'error');
-      setBusy(button, false);
-    }
+    submitForm(form, async (data) => {
+      const [email, password] = [data.get('email'), data.get('password')];
+      const headers = registration.mode === 'admin_token' ? { [registration.admin_header_name]: data.get('token') } : {};
+      await request(config.api.accounts, { method: 'POST', json: { email, password, display_name: data.get('display_name') }, headers, allowSignedOut: true });
+      await login(email, password);
+      window.location.replace(routes.dashboard);
+    });
   });
 }
